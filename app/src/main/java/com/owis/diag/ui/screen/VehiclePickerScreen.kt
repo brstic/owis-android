@@ -31,7 +31,8 @@ fun VehiclePickerScreen(ui: UiState, onBack: () -> Unit, onPick: (PackInfo) -> U
                     Spacer(Modifier.height(6.dp))
                     ui.packs.filter { q.isBlank() || it.title.contains(q, true) || it.id.contains(q, true) }.forEach { p ->
                         val on = ui.vehicle?.packId == p.id
-                        ListRow(Icons.Rounded.DirectionsCar, p.title, p.id, onClick = { onPick(p) },
+                        val (model, years) = splitTitle(p.title)
+                        ListRow(Icons.Rounded.DirectionsCar, model, listOf(years, p.id).filter { it.isNotBlank() }.joinToString(" · "), onClick = { onPick(p) },
                             trailing = { if (on) Icon(Icons.Rounded.CheckCircle, "Selected", tint = MaterialTheme.colorScheme.primary)
                                          else Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) })
                     }

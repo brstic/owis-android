@@ -38,15 +38,18 @@ fun CheckScreen(ui: UiState, vm: MainViewModel, onBack: () -> Unit, onUnit: (Int
                     val (fg, bg) = when { problems == 0 -> Status.good to Status.goodBg
                         bad.any { u -> u.faults.any { it.sev >= 2 } } -> Status.bad to Status.badBg; else -> Status.warn to Status.warnBg }
                     Panel {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconBadge(if (problems == 0) Icons.Rounded.CheckCircle else Icons.Rounded.Warning, fg, bg, 56.dp)
-                            Spacer(Modifier.width(14.dp))
-                            Column {
-                                Text(if (problems == 0) "No problems found" else "$problems problem${if (problems == 1) "" else "s"}",
-                                    style = MaterialTheme.typography.headlineSmall)
-                                Text(if (problems == 0) "Every unit that answered is clean." else "in ${bad.size} of ${found.size} units",
-                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconBadge(if (problems == 0) Icons.Rounded.CheckCircle else Icons.Rounded.Warning, fg, bg, 80.dp)
+                            Spacer(Modifier.height(14.dp))
+                            Text(if (problems == 0) "No problems found" else "$problems problem${if (problems == 1) "" else "s"} found",
+                                style = MaterialTheme.typography.headlineSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            Spacer(Modifier.height(4.dp))
+                            Text(when {
+                                found.isEmpty() -> "No unit answered. Is the ignition on?"
+                                problems == 0 -> "All ${found.size} units that answered are fine."
+                                else -> "In ${bad.size} of ${found.size} units. Tap a unit to see more."
+                            }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         }
                     }
                 }
@@ -56,7 +59,7 @@ fun CheckScreen(ui: UiState, vm: MainViewModel, onBack: () -> Unit, onUnit: (Int
                         Panel(padding = 0.dp) {
                             Spacer(Modifier.height(6.dp))
                             bad.forEach { u -> val s = Names.system(u.name)
-                                ListRow(s.icon, s.name, u.faults.firstOrNull()?.text ?: s.hint, onClick = { onUnit(u.mod) }, trailing = { ScanPill(u) }) }
+                                ListRow(s.icon, s.name, u.faults.firstOrNull()?.let { Names.faultText(it) } ?: s.hint, onClick = { onUnit(u.mod) }, trailing = { ScanPill(u) }) }
                             Spacer(Modifier.height(6.dp))
                         }
                     }

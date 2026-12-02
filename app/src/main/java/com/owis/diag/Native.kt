@@ -30,6 +30,7 @@ object Native {
     external fun nativeInputs(moduleIndex: Int, entry: Int): String
     external fun nativeRun(moduleIndex: Int, entry: Int, nums: DoubleArray?, texts: Array<String>?): Boolean
     external fun nativeLive(moduleIndex: Int, sel: IntArray?, rounds: Int)
+    external fun nativeReadValues(moduleIndex: Int, sel: IntArray): String
     external fun nativeStop()
     external fun nativeJobs(): String
     external fun nativeJobInputs(id: String): String

@@ -16,6 +16,18 @@ data class Job(val id: String, val title: String, val note: String, val units: S
 /** What a function asks for: kind number | choice | text | bytes. */
 data class InputDef(val name: String, val unit: String, val kind: String, val choices: List<Pair<Long, String>>, val min: Double, val max: Double)
 
+data class ReadVal(val name: String, val text: String, val unit: String)
+/** What one read function returned: ok = the unit answered; values in its order. */
+data class ReadResult(val index: Int, val ok: Boolean, val values: List<ReadVal>) {
+    /** One line for a list: a single value as "text unit", several as "name: text unit" joined. */
+    fun display(): String = when {
+        !ok -> "No answer"
+        values.isEmpty() -> "—"
+        values.size == 1 -> values[0].let { (it.text + if (it.unit.isNotBlank()) " ${it.unit}" else "").trim() }
+        else -> values.joinToString("\n") { v -> "${v.name}: ${v.text}${if (v.unit.isNotBlank()) " ${v.unit}" else ""}" }
+    }
+}
+
 object Parse {
     private inline fun <T> list(json: String, f: (JSONObject) -> T): List<T> =
         runCatching { val a = JSONArray(json); (0 until a.length()).map { f(a.getJSONObject(it)) } }.getOrDefault(emptyList())
@@ -42,6 +54,10 @@ object Parse {
         InputDef(o.optString("name"), o.optString("unit"), o.optString("kind", "number"),
             (0 until ch.length()).map { k -> ch.getJSONObject(k).let { it.getLong("v") to it.optString("label") } },
             o.optDouble("min", 0.0), o.optDouble("max", 0.0))
+    }
+    fun reads(json: String) = list(json) { o ->
+        val a = o.optJSONArray("values") ?: JSONArray()
+        ReadResult(o.getInt("i"), o.optBoolean("ok"), (0 until a.length()).map { k -> a.getJSONObject(k).let { ReadVal(it.optString("name"), it.optString("text"), it.optString("unit")) } })
     }
     fun vehicle(json: String): Vehicle? = runCatching {
         val o = JSONObject(json); if (!o.has("packId")) null else Vehicle(o.optString("vin"), o.getString("packId"), o.optString("title"))

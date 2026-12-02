@@ -207,7 +207,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val ui by vm.ui.collectAsStateWithLifecycle()
-            val stack = remember { mutableStateListOf<Route>(Route.Home) }
+            val stack = vm.stack                     // in the ViewModel: survives rotation and theme changes
             var showConnect by remember { mutableStateOf(false) }
             var showMore by remember { mutableStateOf(false) }
             val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) importData(uri) }

@@ -28,6 +28,19 @@ static std::unique_ptr<ReplayBus> g_replay;
 static std::unique_ptr<ElmBus> g_elm;
 static std::unique_ptr<sim::SimBus> g_sim;     // demo mode: the simulated car
 static TraceWriter g_rec; static bool g_recording = false;
+// Demo mode: the simulated car unlocks only with its made-up test keys (sim::demoKey). While it runs, the real keys
+// are put aside and every algorithm answers with the demo formula; they come back when the demo ends.
+static std::map<std::string, sk::Key> g_realKeys; static bool g_demoKeys = false;
+static void useDemoKeys(bool on) {
+    if (on == g_demoKeys) return;
+    if (on) {
+        g_realKeys = sk::keys();
+        for (auto &kv : sk::keys()) { sk::Key d; d.fam = sk::FAM_KMUL; d.nb = kv.second.nb >= 4 ? 4 : 2;
+            d.K = d.nb == 4 ? sim::DEMO_K4 : sim::DEMO_K2; d.A = d.nb == 4 ? sim::DEMO_A4 : sim::DEMO_A2; d.B = d.nb == 4 ? sim::DEMO_B4 : sim::DEMO_B2;
+            kv.second = d; }
+    } else { sk::keys() = g_realKeys; g_realKeys.clear(); }
+    g_demoKeys = on;
+}
 static Bus *bus() { if (g_replay) return g_replay.get(); if (g_sim) return g_sim.get(); if (g_elm) return g_elm.get(); return g_op2.get(); }
 static std::vector<PackInfo> g_packs;    // pack heads for VIN detection
 
@@ -97,7 +110,7 @@ static int linkRead(uint8_t *buf, int max, int timeoutMs) {
 }
 static void dropBuses() {
     if (g_recording) { g_rec.close(); g_recording = false; }
-    g_replay.reset(); g_sim.reset();
+    g_replay.reset(); g_sim.reset(); useDemoKeys(false);
     if (g_elm) { g_elm->close(); g_elm.reset(); }
     if (g_op2) { g_op2->close(); g_op2.reset(); }
 }
@@ -179,7 +192,7 @@ JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeRegister(JNIEnv *e, jclas
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeSetup(JNIEnv *e, jclass, jstring dataDir, jstring keyFile, jstring reportDir) {
     std::string dir = jToStr(e, dataDir), key = jToStr(e, keyFile), rep = jToStr(e, reportDir);
     g_en.reportDir = rep;
-    if (!key.empty()) sk::load(key);
+    if (!key.empty()) { bool d = g_demoKeys; useDemoKeys(false); sk::load(key); useDemoKeys(d); }   // keep demo keys in place during a demo
     g_packs.clear();
     // the Kotlin side passes the list of pack file paths, newline-separated, in dataDir
     std::string list = dir; size_t p = 0;
@@ -230,7 +243,7 @@ JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeConnectElm(JNIEnv *e, 
 }
 // Demo mode: the simulated Panamera of the desktop tests answers (no adapter, nothing sent anywhere).
 JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeUseSimulator(JNIEnv *, jclass) {
-    dropBuses(); g_sim.reset(new sim::SimBus()); g_sim->open();
+    dropBuses(); g_sim.reset(new sim::SimBus()); g_sim->open(); useDemoKeys(true);
     cbLog("Demo mode: a simulated car answers. Nothing is sent to a real vehicle.");
     return JNI_TRUE;
 }
@@ -349,6 +362,34 @@ JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeRun(JNIEnv *e, jclass
         in.add((double)v[i], t);
     }
     g_en.stop = false; return g_en.runFunction(*bus(), mi, entry, in) ? JNI_TRUE : JNI_FALSE;
+}
+// Read several functions of one unit once, quietly: [{i, ok, values:[{name, text, unit}]}]. Used by the Info and
+// Coding tabs to show current values as a list (what the unit says, no raw frames).
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeReadValues(JNIEnv *e, jclass, jint mi, jintArray sel) {
+    if (!bus() || mi < 0 || mi >= (int)g_en.pack.mods.size()) return toJ(e, "[]");
+    if (mi != g_en.curMod) g_en.selectModule(mi);
+    const pk::Module &m = g_en.pack.mods[mi]; int proto = m.proto;
+    std::vector<jint> v; if (sel) { jsize n = e->GetArrayLength(sel); v.resize(n); if (n) e->GetIntArrayRegion(sel, 0, n, v.data()); }
+    g_en.stop = false;
+    if (!g_en.connectModule(*bus(), m, proto)) return toJ(e, "[]");
+    std::string o = "["; bool first = true;
+    for (jint ei : v) {
+        if (g_en.stop) break;
+        if (ei < 0 || ei >= (int)g_en.entries.size() || g_en.entries[ei].main < 0) continue;
+        std::vector<pk::Value> vals;
+        bool ok = g_en.runService(*bus(), m, g_en.entries[ei].main, proto, {}, vals, true);
+        if (!first) o += ","; first = false;
+        o += "{\"i\":" + std::to_string(ei) + ",\"ok\":" + (ok ? "true" : "false") + ",\"values\":[";
+        bool f2 = true;
+        for (auto &x : vals) {
+            if (x.text.empty() && std::isnan(x.num)) continue;                       // a heading, no value
+            if (!f2) o += ","; f2 = false;
+            std::string t = x.text.empty() ? pk::Pack::fmtNum(x.num) : x.text;
+            o += "{\"name\":" + q(x.name) + ",\"text\":" + q(t) + ",\"unit\":" + q(x.unit) + "}";
+        }
+        o += "]}";
+    }
+    return toJ(e, o + "]");
 }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeLive(JNIEnv *e, jclass, jint mi, jintArray sel, jint rounds) {
     if (!bus()) return;

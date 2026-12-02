@@ -60,8 +60,29 @@ object Names {
         "codiert" to "Coded", "nicht codiert" to "Not coded", "gültig" to "Valid", "ungültig" to "Invalid")
     fun choice(label: String): String = words[label.trim().lowercase()] ?: label
 
+    private val nameWords = mapOf("Tag" to "Day", "Jahr" to "Year", "Monat" to "Month", "Stunde" to "Hour", "Minute" to "Minute",
+        "Sekunde" to "Second", "Wert" to "Value", "Zähler" to "Counter", "Datum" to "Date", "Uhrzeit" to "Time")
+    /** A value or function name for people: "ApplicationSoftwareDate" -> "Application software date", "Tag" -> "Day". */
+    fun pretty(raw: String): String {
+        val t = raw.trim(); nameWords[t]?.let { return it }
+        val hump = Regex("[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+")
+        // split only tokens that are CamelCase words ("ShortTermAdjustment", "ControlState"), keep "PSM", "Bank", "ABS"
+        val out = t.split(' ').mapIndexed { ti, tok ->
+            val parts = hump.findAll(tok).map { it.value }.toList()
+            val camel = parts.size >= 2 && parts.joinToString("") == tok && tok.any { it.isLowerCase() } && tok.length >= 8
+            if (!camel) tok else parts.mapIndexed { i, w -> if ((ti == 0 && i == 0) || w.length > 1 && w.all { it.isUpperCase() }) w else w.lowercase() }.joinToString(" ")
+        }
+        return out.joinToString(" ")
+    }
+
     /** "Instrument cluster (Kombiinstrument) · PSM (Stability Management)" -> cleaned unit names. */
     fun units(s: String): String = s.split(" · ").filter { it.isNotBlank() }.joinToString(" · ") { clean(it) }
+
+    /** A fault's headline; codes the data has no text for say so plainly. */
+    fun faultText(f: com.owis.diag.data.Fault): String {
+        val t = f.text.trim()
+        return if (t.isBlank() || t.startsWith("(code not in")) "Fault ${f.code} (no description in the data)" else t
+    }
 
     /** Fault severity as words, matching the pill colours. */
     fun faultState(sev: Int): String = if (sev >= 2) "Happening now" else "Stored"

@@ -52,7 +52,7 @@ fun UnitScreen(ui: UiState, vm: MainViewModel, initial: UnitTab?, onBack: () -> 
         if (m != null && m.coding > 0) add(UnitTab.Coding)
         add(UnitTab.Info)
     }
-    var tab by remember(ui.unitIndex) { mutableStateOf(initial?.takeIf { it in tabs } ?: tabs.first()) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable(ui.unitIndex) { mutableStateOf(initial?.takeIf { it in tabs } ?: tabs.first()) }
     val connected = ui.link != Link.None
     LaunchedEffect(ui.unitIndex, connected) {
         if (connected && !ui.unitRead && tab == UnitTab.Problems) vm.readUnit()      // open = look at it
@@ -97,8 +97,7 @@ fun UnitScreen(ui: UiState, vm: MainViewModel, initial: UnitTab?, onBack: () -> 
                         "Basic settings, adaptations and routines. Follow the workshop manual: the car must meet the conditions each one asks for.")
                     UnitTab.Tests -> FunctionsTab(ui, vm, listOf("A"),
                         "Make a part work for a moment to check it. Engine off, car standing still. A test runs until you tap Stop.")
-                    UnitTab.Coding -> FunctionsTab(ui, vm, listOf("C", "W"),
-                        "Read coding and adaptation values. Writing changes the control unit: it unlocks with the unit's own key (owis.keys).")
+                    UnitTab.Coding -> CodingTab(ui, vm)
                     UnitTab.Info -> InfoTab(ui, vm, connected)
                 }
             }
@@ -147,7 +146,7 @@ private fun ProblemsTab(ui: UiState, vm: MainViewModel) {
 private fun FaultCard(f: Fault, open: Boolean, onToggle: () -> Unit) {
     val (fg, bg) = severityColors(if (f.sev >= 2) 2 else 1)
     Panel {
-        Text(f.text.ifBlank { "Fault ${f.code}" }, style = MaterialTheme.typography.titleMedium)
+        Text(Names.faultText(f), style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Pill(Names.faultState(f.sev), fg, bg)
@@ -293,6 +292,13 @@ private fun GaugeTile(key: String, value: Float, history: List<Float>, color: an
 
 // ---- Service / Tests / Coding: run a function ------------------------------------------------------------------
 
+/** "Actuator test Cooler fan 1" -> "Cooler fan 1" in the Tests list, where every row is an actuator test. */
+private fun shortName(f: Fn): String {
+    val n = Names.pretty(f.name)
+    val p = listOf("Actuator test ", "Actuator test: ", "Routine ", "Basic setting ").firstOrNull { n.startsWith(it, true) && n.length > it.length + 3 }
+    return if (p == null) n else n.substring(p.length).trim().replaceFirstChar { it.uppercase() }
+}
+
 @Composable
 private fun FunctionsTab(ui: UiState, vm: MainViewModel, cats: List<String>, intro: String) {
     val fns = ui.functions.filter { it.cat in cats }
@@ -304,7 +310,7 @@ private fun FunctionsTab(ui: UiState, vm: MainViewModel, cats: List<String>, int
             when {
                 ins.isNotEmpty() -> ask = f to ins
                 f.cat in listOf("R", "A", "W") -> confirm = Triple(f, null, null)
-                else -> vm.runFunction(f.index, f.name)
+                else -> vm.runFunction(f.index, shortName(f))
             }
         }
     }
@@ -313,20 +319,20 @@ private fun FunctionsTab(ui: UiState, vm: MainViewModel, cats: List<String>, int
         if (ui.running != null) item { RunCard(ui, vm) }
         if (fns.size > 8) item {
             OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(14.dp),
-                placeholder = { Text("Search ${fns.size} functions") }, leadingIcon = { Icon(Icons.Rounded.Search, null) })
+                placeholder = { Text("Search ${fns.size} ${if (cats == listOf("A")) "tests" else if (cats == listOf("R")) "procedures" else "functions"}") }, leadingIcon = { Icon(Icons.Rounded.Search, null) })
         }
         if (fns.isEmpty()) item {
             if (ui.functions.isEmpty()) Loading("Loading functions…")
             else EmptyState(Icons.Rounded.Bolt, "Nothing here", "This unit has no functions of this kind.")
         }
         item {
-            val shown = fns.filter { q.isBlank() || it.name.contains(q, true) }
+            val shown = fns.filter { q.isBlank() || it.name.contains(q, true) }.sortedBy { shortName(it).lowercase() }
             if (shown.isNotEmpty()) Panel(padding = 0.dp) {
                 Spacer(Modifier.height(6.dp))
                 shown.forEach { f ->
                     val (kind, icon) = Names.category(f.cat)
                     val write = f.cat == "W"
-                    ListRow(icon, f.name, kind, onClick = { if (!ui.busy) start(f) },
+                    ListRow(icon, shortName(f), if (cats.size > 1) kind else null, onClick = { if (!ui.busy) start(f) },
                         iconTint = if (write) Status.warn else MaterialTheme.colorScheme.primary,
                         iconBg = if (write) Status.warnBg else MaterialTheme.colorScheme.primaryContainer,
                         trailing = { Icon(Icons.Rounded.PlayArrow, "Run", tint = MaterialTheme.colorScheme.primary) })
@@ -336,24 +342,35 @@ private fun FunctionsTab(ui: UiState, vm: MainViewModel, cats: List<String>, int
         }
     }
     ask?.let { (f, ins) ->
-        InputDialog(f.name, ins, onDismiss = { ask = null }) { nums, texts ->
+        InputDialog(shortName(f), ins, onDismiss = { ask = null }) { nums, texts ->
             ask = null
-            if (f.cat in listOf("R", "A", "W")) confirm = Triple(f, nums, texts) else vm.runFunction(f.index, f.name, nums, texts)
+            if (f.cat in listOf("R", "A", "W")) confirm = Triple(f, nums, texts) else vm.runFunction(f.index, shortName(f), nums, texts)
         }
     }
     confirm?.let { (f, nums, texts) ->
         val (title, text) = when (f.cat) {
             "W" -> "Write to the control unit?" to "\"${f.name}\" changes this unit's coding or adaptation. It unlocks with the unit's own key. " +
                 "Only write values you know are right for this car — a wrong value can make parts misbehave."
-            "A" -> "Run this test?" to "\"${f.name}\" makes a part move or switch. Engine off, car standing still, hands and tools clear. It runs until you tap Stop."
+            "A" -> "Run this test?" to "\"${shortName(f)}\" makes a part move or switch. Engine off, car standing still, hands and tools clear. It runs until you tap Stop."
             else -> "Start this routine?" to "\"${f.name}\" runs a procedure in the control unit. Make sure the car meets its conditions (see the workshop manual)."
         }
-        ConfirmDialog(title, text, if (f.cat == "W") "Write" else "Start", { vm.runFunction(f.index, f.name, nums, texts) }, { confirm = null },
+        ConfirmDialog(title, text, if (f.cat == "W") "Write" else "Start", { vm.runFunction(f.index, shortName(f), nums, texts) }, { confirm = null },
             if (f.cat == "W") Icons.Rounded.EditNote else Icons.Rounded.Warning)
     }
 }
 
 /** The function or job that runs / ran: what it said, and how it ended. */
+/** Engine tags as sentences for the result card; the raw lines stay under "Show details". */
+private fun friendly(l: String): String = when {
+    l.startsWith("[REFUSED]") -> "The control unit refused it: " + l.removePrefix("[REFUSED]").trim()
+    l.startsWith("[NO ANSWER]") -> "The control unit did not answer."
+    l.startsWith("[LOCKED]") -> "Could not unlock the unit: " + l.removePrefix("[LOCKED]").trim()
+    l.startsWith("[UNLOCKED]") -> "Unlocked with the unit's key."
+    l.startsWith("[OK]") -> l.removePrefix("[OK]").trim().replaceFirstChar { it.uppercase() }
+    l.startsWith("[JOB DONE]") || l.startsWith("[JOB FAILED]") -> l.substringAfter("]").trim()
+    else -> l
+}.replace(Regex("""\s*\(([^()]+?)\s*\([^()\s]+\)\)"""), " ($1)").replace(Regex("\\s{2,}"), " ")
+
 @Composable
 fun RunCard(ui: UiState, vm: MainViewModel) {
     val running = ui.busy && ui.runOk == null
@@ -381,7 +398,7 @@ fun RunCard(ui: UiState, vm: MainViewModel) {
             Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp).heightIn(max = 320.dp).verticalScrollable()) {
                     lines.takeLast(120).forEach { l ->
-                        Text(if (raw) l.trim() else l.trim().replace(Regex("""\s*\(([^()]+?)\s*\([^()\s]+\)\)"""), " ($1)").replace(Regex("\\s{2,}"), " "), style = if (raw) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                        Text(if (raw) l.trim() else friendly(l.trim()), style = if (raw) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                             fontFamily = if (raw) FontFamily.Monospace else null,
                             color = when { l.contains("[OK]") || l.contains("[DONE]") || l.contains("[JOB DONE]") || l.contains("[UNLOCKED]") -> Status.good
                                 l.contains("[FAIL") || l.contains("[ERROR]") || l.contains("[LOCKED]") || l.contains("[JOB FAILED]") -> Status.bad
@@ -408,15 +425,15 @@ fun InputDialog(title: String, ins: List<InputDef>, onDismiss: () -> Unit, onRun
                 ins.forEachIndexed { i, d ->
                     when (d.kind) {
                         "choice" -> Column {
-                            Text(d.name, style = MaterialTheme.typography.titleSmall)
+                            Text(Names.pretty(d.name), style = MaterialTheme.typography.titleSmall)
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 d.choices.forEach { (v, label) -> FilterChip(selected = nums[i] == v.toString(), onClick = { nums[i] = v.toString() }, label = { Text(Names.choice(label)) }) }
                             }
                         }
-                        "text", "bytes" -> OutlinedTextField(texts[i], { texts[i] = it }, label = { Text(d.name) }, singleLine = true,
+                        "text", "bytes" -> OutlinedTextField(texts[i], { texts[i] = it }, label = { Text(Names.pretty(d.name)) }, singleLine = true,
                             supportingText = { if (d.kind == "bytes") Text("Hex bytes, e.g. 0A 1B 2C") }, shape = RoundedCornerShape(12.dp))
                         else -> OutlinedTextField(nums[i], { nums[i] = it.filter { c -> c.isDigit() || c == '.' || c == '-' } },
-                            label = { Text(d.name + if (d.unit.isNotBlank()) " (${d.unit})" else "") }, singleLine = true, shape = RoundedCornerShape(12.dp),
+                            label = { Text(Names.pretty(d.name) + if (d.unit.isNotBlank()) " (${d.unit})" else "") }, singleLine = true, shape = RoundedCornerShape(12.dp),
                             supportingText = { if (d.max > d.min) Text("%s … %s".format(fmt(d.min), fmt(d.max))) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                     }
@@ -433,41 +450,148 @@ fun InputDialog(title: String, ins: List<InputDef>, onDismiss: () -> Unit, onRun
 
 private fun fmt(v: Double) = if (v == kotlin.math.floor(v) && kotlin.math.abs(v) < 1e12) v.toLong().toString() else "%.3f".format(v)
 
+/** What a read function said: one value large, several as label / value rows. */
+@Composable
+private fun ValueView(r: com.owis.diag.data.ReadResult?, placeholder: String) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    when {
+        r == null -> Text(placeholder, style = MaterialTheme.typography.titleSmall, color = muted)
+        !r.ok || r.values.size <= 1 -> Text(Names.choice(r.display()), style = MaterialTheme.typography.titleSmall,
+            color = if (r.ok) MaterialTheme.colorScheme.onSurface else muted)
+        else -> Column(Modifier.padding(top = 2.dp)) {
+            r.values.forEach { v ->
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 2.dp, bottom = 2.dp)) {
+                    Text(Names.pretty(v.name), style = MaterialTheme.typography.bodyMedium, color = muted, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(10.dp))
+                    Text(Names.choice(v.text) + if (v.unit.isNotBlank()) " ${v.unit}" else "", style = MaterialTheme.typography.titleSmall)
+                }
+            }
+        }
+    }
+}
+
+// ---- Coding ----------------------------------------------------------------------------------------------------------
+
+/** One coding / adaptation value: how to read it and, if it can be changed, how to write it. */
+private data class CodingItem(val name: String, val read: Fn?, val write: Fn?)
+
+@Composable
+private fun CodingTab(ui: UiState, vm: MainViewModel) {
+    val items = remember(ui.functions) {
+        ui.functions.filter { it.cat == "C" || it.cat == "W" }.groupBy { it.name }
+            .map { (n, fs) -> CodingItem(n, fs.firstOrNull { it.cat == "C" }, fs.firstOrNull { it.cat == "W" }) }
+    }
+    val reads = items.mapNotNull { it.read?.index }
+    LaunchedEffect(ui.unitIndex, reads.size) { if (reads.isNotEmpty() && reads.none { ui.values.containsKey(it) }) vm.readValues(reads) }
+    var q by remember(ui.unitIndex) { mutableStateOf("") }
+    var ask by remember { mutableStateOf<Pair<CodingItem, List<InputDef>>?>(null) }
+    var confirm by remember { mutableStateOf<Triple<CodingItem, DoubleArray?, Array<String>?>?>(null) }
+    val change: (CodingItem) -> Unit = { c -> c.write?.let { w -> vm.loadInputs(w.index) { ins -> if (ins.isEmpty()) confirm = Triple(c, null, null) else ask = c to ins } } }
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("What this unit is set to. Changing a value writes to the unit; it unlocks with the unit's own key (owis.keys).",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (ui.running != null) item { RunCard(ui, vm) }
+        if (items.size > 8) item {
+            OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(14.dp),
+                placeholder = { Text("Search ${items.size} settings") }, leadingIcon = { Icon(Icons.Rounded.Search, null) })
+        }
+        when {
+            ui.functions.isEmpty() -> item { Loading("Loading…") }
+            items.isEmpty() -> item { EmptyState(Icons.Rounded.Code, "No coding", "This unit has no coding or adaptation values in its database.") }
+            else -> item {
+                val shown = items.filter { q.isBlank() || it.name.contains(q, true) }
+                Panel(padding = 0.dp) {
+                    Spacer(Modifier.height(6.dp))
+                    shown.forEachIndexed { k, c ->
+                        if (k > 0) HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        val r = c.read?.let { ui.values[it.index] }
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(Names.pretty(c.name), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(2.dp))
+                                ValueView(r, if (c.read == null) "Can only be written" else if (ui.busy) "Reading…" else "Not read")
+                            }
+                            if (c.write != null) TextButton(onClick = { change(c) }, enabled = !ui.busy) {
+                                Icon(Icons.Rounded.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Change")
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
+        if (reads.isNotEmpty()) item {
+            SoftButton("Read again", Icons.Rounded.Refresh, { vm.readValues(reads) }, Modifier.fillMaxWidth(), enabled = !ui.busy)
+        }
+    }
+    ask?.let { (c, ins) -> InputDialog(c.name, ins, onDismiss = { ask = null }) { nums, texts -> ask = null; confirm = Triple(c, nums, texts) } }
+    confirm?.let { (c, nums, texts) ->
+        val now = c.read?.let { ui.values[it.index] }?.takeIf { it.ok }?.display()
+        ConfirmDialog("Write to the control unit?",
+            (if (now != null) "Now: $now\n\n" else "") + "\"${c.name}\" changes this unit's coding or adaptation. Only write values you know " +
+                "are right for this car — a wrong value can make parts misbehave.",
+            "Write", { c.write?.let { w -> vm.runFunction(w.index, c.name, nums, texts, reread = c.read?.index ?: -1) } }, { confirm = null }, Icons.Rounded.EditNote)
+    }
+}
+
 // ---- Info ----------------------------------------------------------------------------------------------------------
+
+/** "part no. 970343" -> ("Part no.", "970343"): the label is everything before the last word. */
+private fun identRows(ident: String): List<Pair<String, String>> =
+    ident.split(" | ", "  ", "\n").map { it.trim() }.filter { it.isNotEmpty() }.map { l ->
+        val k = l.lastIndexOf(' ')
+        if (k <= 0) "" to l else l.substring(0, k).replaceFirstChar { it.uppercase() } to l.substring(k + 1)
+    }
 
 @Composable
 private fun InfoTab(ui: UiState, vm: MainViewModel, connected: Boolean) {
     val m = ui.modules.firstOrNull { it.index == ui.unitIndex }
-    val ids = ui.functions.filter { it.cat == "I" || it.cat == "O" }
+    val ids = ui.functions.filter { it.cat == "I" }
+    LaunchedEffect(ui.unitIndex, ids.size, connected) {
+        if (connected && ids.isNotEmpty() && ids.none { ui.values.containsKey(it.index) }) vm.readValues(ids.map { it.index })
+    }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Panel {
-                Text("Identification", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                val ident = ui.unit?.ident.orEmpty()
-                if (ident.isNotBlank()) ident.split(" | ", "  ").filter { it.isNotBlank() }.forEach {
-                    Text(it.trim(), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
-                } else Text(if (connected) "Not read yet." else "Connect to read it.", style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (m != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(listOfNotNull(when (m.link) { 1 -> "K-line"; 2 -> "VW TP 2.0 (behind the gateway)"; else -> "CAN" },
-                        ui.unit?.proto?.takeIf { it.isNotBlank() }, "${m.dtcs} known fault codes").joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(Icons.Rounded.Memory, size = 44.dp); Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("This control unit", style = MaterialTheme.typography.titleMedium)
+                        if (m != null) Text(listOfNotNull(when (m.link) { 1 -> "K-line"; 2 -> "VW TP 2.0, behind the gateway"; else -> "CAN" },
+                            ui.unit?.proto?.takeIf { it.isNotBlank() }, "${m.dtcs} known fault codes").joinToString(" · "),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-                if (connected) { Spacer(Modifier.height(12.dp)); SoftButton("Read again", Icons.Rounded.Refresh, vm::readUnit, Modifier.fillMaxWidth(), enabled = !ui.busy) }
+                val rows = identRows(ui.unit?.ident.orEmpty())
+                if (rows.isNotEmpty()) Spacer(Modifier.height(10.dp))
+                rows.forEach { (k, v) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text(k, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        Text(v, style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+                if (rows.isEmpty()) { Spacer(Modifier.height(8.dp))
+                    Text(if (connected) "Not read yet." else "Connect to read it.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
-        if (ui.running != null) item { RunCard(ui, vm) }
-        if (ids.isNotEmpty() && connected) item {
-            Panel(padding = 0.dp) {
-                Spacer(Modifier.height(6.dp))
-                ids.forEach { f ->
-                    val (kind, icon) = Names.category(f.cat)
-                    ListRow(icon, f.name, kind, onClick = { if (!ui.busy) vm.runFunction(f.index, f.name) },
-                        trailing = { Icon(Icons.Rounded.PlayArrow, "Read", tint = MaterialTheme.colorScheme.primary) })
+        if (connected && ids.isNotEmpty()) {
+            item { SectionLabel("Details") }
+            item {
+                Panel {
+                    ids.forEachIndexed { k, f ->
+                        if (k > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        val r = ui.values[f.index]
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Text(Names.pretty(f.name), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            ValueView(r, if (ui.busy) "Reading…" else "—")
+                        }
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
+            }
+            item {
+                SoftButton("Read again", Icons.Rounded.Refresh, { vm.readUnit(); vm.readValues(ids.map { it.index }) }, Modifier.fillMaxWidth(), enabled = !ui.busy)
             }
         }
     }

@@ -64,10 +64,14 @@ data class UiState(
     val unit: UnitScan? = null,
     val unitRead: Boolean = false,
     val functions: List<Fn> = emptyList(),
+    val values: Map<Int, ReadResult> = emptyMap(),   // current values read for the Info / Coding lists, by function
     val notice: String? = null,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
+    /** Screen stack of the app; kept here so a rotation or theme change does not send the user back to Home. */
+    val stack = androidx.compose.runtime.mutableStateListOf<Route>(Route.Home)
+
     val usb = Op2Usb(app)
     /** All native calls run here, one after the other (the engine is single-threaded). */
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "owis-native") }.asCoroutineDispatcher()
@@ -266,7 +270,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- one control unit ----------------------------------------------------------------------------------------
     fun openUnit(i: Int) {
-        _ui.update { it.copy(unitIndex = i, unit = it.scan[i], unitRead = it.scan.containsKey(i), functions = emptyList(), out = emptyList(),
+        _ui.update { it.copy(unitIndex = i, unit = it.scan[i], unitRead = it.scan.containsKey(i), functions = emptyList(), values = emptyMap(), out = emptyList(),
             running = null, runOk = null, live = emptyMap(), liveHistory = emptyMap()) }
         viewModelScope.launch(worker) { _ui.update { it.copy(functions = Parse.functions(Native.nativeFunctions(i, ""))) } }
     }
@@ -289,9 +293,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(worker) { val ins = Parse.inputs(Native.nativeInputs(i, entry))
             viewModelScope.launch { then(ins) } }
     }
-    fun runFunction(entry: Int, name: String, nums: DoubleArray? = null, texts: Array<String>? = null) { val i = _ui.value.unitIndex
+    /** reread: a read function to refresh afterwards (the value a write just changed). */
+    fun runFunction(entry: Int, name: String, nums: DoubleArray? = null, texts: Array<String>? = null, reread: Int = -1) { val i = _ui.value.unitIndex
         _ui.update { it.copy(out = emptyList(), running = name, runOk = null) }
-        io("Running $name…") { val ok = Native.nativeRun(i, entry, nums, texts); _ui.update { it.copy(runOk = ok) } }
+        io("Running $name…") {
+            val ok = Native.nativeRun(i, entry, nums, texts); _ui.update { it.copy(runOk = ok) }
+            if (reread >= 0) { val r = Parse.reads(Native.nativeReadValues(i, intArrayOf(reread))); _ui.update { st -> st.copy(values = st.values + r.associateBy { it.index }) } }
+        }
+    }
+    /** Read these functions once and keep what they said for the lists. */
+    fun readValues(entries: List<Int>) { val i = _ui.value.unitIndex; if (i < 0 || entries.isEmpty()) return
+        io("Reading values…") {
+            val r = Parse.reads(Native.nativeReadValues(i, entries.toIntArray()))
+            _ui.update { st -> st.copy(values = st.values + r.associateBy { it.index } +
+                entries.filter { e -> r.none { it.index == e } }.associateWith { ReadResult(it, false, emptyList()) }) }
+        }
     }
     /** Watch read functions until stop(); every numeric value goes to the tiles and the CSV. */
     fun startLive(entries: IntArray) { val i = _ui.value.unitIndex
