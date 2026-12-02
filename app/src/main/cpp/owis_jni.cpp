@@ -3,6 +3,7 @@
 // methods are called from a single background thread (Kotlin coroutine), which is JVM-attached, so the
 // upcalls (USB read/write, log/live) use that thread's JNIEnv.
 #include <jni.h>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -10,6 +11,7 @@
 #include "engine/sim.h"
 #include "engine/trace.h"
 #include "op2_bus.h"
+#include "elm_bus.h"
 
 using namespace pt;
 
@@ -17,12 +19,16 @@ static JavaVM *g_vm = nullptr;
 static jobject g_usb = nullptr;          // Kotlin UsbLink: int write(byte[]), byte[] read(int,int)
 static jobject g_cb = nullptr;           // Kotlin NativeCallbacks: onLog/onOut/onLive
 static jmethodID m_write = nullptr, m_read = nullptr, m_onLog = nullptr, m_onOut = nullptr, m_onLive = nullptr;
+static jobject g_link = nullptr;         // Kotlin UsbLink of an ELM327 / vLinker (USB-serial, Bluetooth, BLE, Wi-Fi)
+static jmethodID m_lwrite = nullptr, m_lread = nullptr;
 
 static Engine g_en;
 static std::unique_ptr<Op2Bus> g_op2;
 static std::unique_ptr<ReplayBus> g_replay;
+static std::unique_ptr<ElmBus> g_elm;
+static std::unique_ptr<sim::SimBus> g_sim;     // demo mode: the simulated car
 static TraceWriter g_rec; static bool g_recording = false;
-static Bus *bus() { return g_replay ? (Bus *)g_replay.get() : (Bus *)g_op2.get(); }
+static Bus *bus() { if (g_replay) return g_replay.get(); if (g_sim) return g_sim.get(); if (g_elm) return g_elm.get(); return g_op2.get(); }
 static std::vector<PackInfo> g_packs;    // pack heads for VIN detection
 
 static JNIEnv *env() {
@@ -58,16 +64,42 @@ static int usbWrite(const uint8_t *d, int n) {
     JNIEnv *e = env();
     jbyteArray a = e->NewByteArray(n); e->SetByteArrayRegion(a, 0, n, (const jbyte *)d);
     int r = e->CallIntMethod(g_usb, m_write, a); e->DeleteLocalRef(a);
+    if (e->ExceptionCheck()) { e->ExceptionClear(); return -1; }
     return r;
 }
 static int usbRead(uint8_t *buf, int max, int timeoutMs) {
     JNIEnv *e = env();
     jbyteArray a = (jbyteArray)e->CallObjectMethod(g_usb, m_read, (jint)max, (jint)timeoutMs);
+    if (e->ExceptionCheck()) { e->ExceptionClear(); return -1; }
     if (!a) return 0;
     int n = e->GetArrayLength(a); if (n > max) n = max;
     if (n > 0) e->GetByteArrayRegion(a, 0, n, (jbyte *)buf);
     e->DeleteLocalRef(a);
     return n;
+}
+// ---- byte link of an ELM327 (set by nativeSetLink). A closed link throws in Kotlin: reported as -1 (adapter lost).
+static int linkWrite(const uint8_t *d, int n) {
+    if (!g_link) return -1;
+    JNIEnv *e = env(); jbyteArray a = e->NewByteArray(n); e->SetByteArrayRegion(a, 0, n, (const jbyte *)d);
+    int r = e->CallIntMethod(g_link, m_lwrite, a); e->DeleteLocalRef(a);
+    if (e->ExceptionCheck()) { e->ExceptionClear(); return -1; }
+    return r;
+}
+static int linkRead(uint8_t *buf, int max, int timeoutMs) {
+    if (!g_link) return -1;
+    JNIEnv *e = env();
+    jbyteArray a = (jbyteArray)e->CallObjectMethod(g_link, m_lread, (jint)max, (jint)timeoutMs);
+    if (e->ExceptionCheck()) { e->ExceptionClear(); return -1; }
+    if (!a) return -1;
+    int n = e->GetArrayLength(a); if (n > max) n = max;
+    if (n > 0) e->GetByteArrayRegion(a, 0, n, (jbyte *)buf);
+    e->DeleteLocalRef(a); return n;
+}
+static void dropBuses() {
+    if (g_recording) { g_rec.close(); g_recording = false; }
+    g_replay.reset(); g_sim.reset();
+    if (g_elm) { g_elm->close(); g_elm.reset(); }
+    if (g_op2) { g_op2->close(); g_op2.reset(); }
 }
 static void cbLog(const std::string &s) { JNIEnv *e = env(); jstring j = toJ(e, s); e->CallVoidMethod(g_cb, m_onLog, j); e->DeleteLocalRef(j); }
 static void cbOut(const std::string &s) { JNIEnv *e = env(); jstring j = toJ(e, s); e->CallVoidMethod(g_cb, m_onOut, j); e->DeleteLocalRef(j); }
@@ -78,7 +110,7 @@ static void wireCallbacks() {
     g_en.onLive = [](const std::string &fn, const std::vector<pk::Value> &vs) {
         JNIEnv *e = env();
         std::vector<float> nums; std::vector<std::string> names;
-        for (auto &v : vs) if (!std::isnan(v.num)) { nums.push_back((float)v.num); names.push_back(v.name + (v.unit.empty() ? "" : " " + v.unit)); }
+        for (auto &v : vs) if (!std::isnan(v.num)) { nums.push_back((float)v.num); names.push_back(v.unit.empty() ? v.name : v.name + "\x1f" + v.unit); }   // name <US> unit, split in Kotlin
         jfloatArray fa = e->NewFloatArray((jsize)nums.size()); if (!nums.empty()) e->SetFloatArrayRegion(fa, 0, (jsize)nums.size(), nums.data());
         jclass sc = e->FindClass("java/lang/String");
         jobjectArray na = e->NewObjectArray((jsize)names.size(), sc, nullptr);
@@ -89,25 +121,28 @@ static void wireCallbacks() {
     };
 }
 
-static std::string scanJson() {
-    std::string o = "[";
-    bool first = true;
-    for (auto &r : g_en.scan) {
-        if (!r.present) continue;
-        if (!first) o += ","; first = false;
-        o += "{" + std::string("\"name\":") + q(r.name) + ",\"id\":" + std::to_string(r.req) +
-             ",\"proto\":" + q(r.proto == PROTO_KWP ? "KWP" : r.proto == PROTO_UDS ? "UDS" : "") +
-             ",\"ident\":" + q(r.ident) + ",\"faults\":[";
-        bool f1 = true;
-        for (auto &f : r.faults) {
-            if (!f1) o += ","; f1 = false;
-            std::string status = f.d.bits == 24 ? udsStatusDetail(f.d.status) : statusText(f.d);
-            o += "{\"code\":" + q(dtcName(f.d)) + ",\"text\":" + q(f.text) + ",\"status\":" + q(status) + ",\"env\":" + q(f.env) + "}";
-        }
-        o += "]}";
+// One scanned unit as JSON: its module index, name, protocol, identification and faults (with severity:
+// 2 = active now, 1 = stored / earlier) and their freeze-frame data.
+static std::string rowJson(const ScanRow &r) {
+    std::string o = "{\"mod\":" + std::to_string(r.mod) + ",\"name\":" + q(r.name) + ",\"id\":" + std::to_string(r.req) +
+        ",\"present\":" + (r.present ? "true" : "false") +
+        ",\"proto\":" + q(r.proto == PROTO_KWP ? "KWP" : r.proto == PROTO_UDS ? "UDS" : "") +
+        ",\"ident\":" + q(r.ident) + ",\"faults\":[";
+    bool f1 = true;
+    for (auto &f : r.faults) {
+        if (!f1) o += ","; f1 = false;
+        std::string st = statusText(f.d);
+        int sev = st.find("active now") != std::string::npos ? 2 : 1;
+        std::string detail = f.d.bits == 24 ? udsStatusDetail(f.d.status) : st;
+        o += "{\"code\":" + q(dtcName(f.d)) + ",\"text\":" + q(f.text) + ",\"status\":" + q(st) + ",\"detail\":" + q(detail) +
+             ",\"sev\":" + std::to_string(sev) + ",\"env\":" + q(f.env) + "}";
     }
-    o += "]";
-    return o;
+    return o + "]}";
+}
+static std::string scanJson() {
+    std::string o = "["; bool first = true;
+    for (auto &r : g_en.scan) { if (!r.present) continue; if (!first) o += ","; first = false; o += rowJson(r); }
+    return o + "]";
 }
 
 extern "C" {
@@ -164,15 +199,42 @@ JNIEXPORT jint JNICALL Java_com_owis_diag_Native_nativeKeyCount(JNIEnv *, jclass
 
 JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeConnect(JNIEnv *, jclass) {
     UsbPipe pipe; pipe.write = usbWrite; pipe.read = usbRead;
-    g_replay.reset();
+    dropBuses();
     g_op2.reset(new Op2Bus(pipe));
-    g_op2->onError = [](const std::string &s) { cbLog(s); };
+    g_op2->onError = [](const std::string &s) { cbLog(s); cbOut(s); };   // also into the run card: it is often the reason a step failed
     return g_op2->open() ? JNI_TRUE : JNI_FALSE;
 }
-JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeDisconnect(JNIEnv *, jclass) {
-    if (g_recording) { g_rec.close(); g_recording = false; }
-    if (g_op2) { g_op2->close(); g_op2.reset(); }
+JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeDisconnect(JNIEnv *, jclass) { dropBuses(); }
+
+// The byte link an ELM327 / vLinker is reached through (call before nativeConnectElm; null clears it).
+JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeSetLink(JNIEnv *e, jclass, jobject link) {
+    if (g_link) { e->DeleteGlobalRef(g_link); g_link = nullptr; }
+    if (!link) return;
+    g_link = e->NewGlobalRef(link);
+    jclass c = e->GetObjectClass(link);
+    m_lwrite = e->GetMethodID(c, "write", "([B)I");
+    m_lread = e->GetMethodID(c, "read", "(II)[B");
 }
+// Talk to an ELM327 over the link. Returns its version text, or "" when nothing answered.
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeConnectElm(JNIEnv *e, jclass) {
+    dropBuses();
+    if (!g_link) return toJ(e, "");
+    UsbPipe p; p.write = linkWrite; p.read = linkRead;
+    g_elm.reset(new ElmBus(p));
+    g_elm->onError = [](const std::string &s) { cbLog(s); cbOut(s); };
+    g_elm->trace = [](const std::string &s) { cbLog(s); };       // AT exchanges of the bring-up into the session log
+    if (!g_elm->open()) { g_elm.reset(); return toJ(e, ""); }
+    g_elm->trace = nullptr;                                       // afterwards only errors, so the log stays readable
+    cbLog("ELM327 adapter: " + g_elm->adapterVersion());
+    return toJ(e, g_elm->adapterVersion().empty() ? "ELM327" : g_elm->adapterVersion());
+}
+// Demo mode: the simulated Panamera of the desktop tests answers (no adapter, nothing sent anywhere).
+JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeUseSimulator(JNIEnv *, jclass) {
+    dropBuses(); g_sim.reset(new sim::SimBus()); g_sim->open();
+    cbLog("Demo mode: a simulated car answers. Nothing is sent to a real vehicle.");
+    return JNI_TRUE;
+}
+JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeIsStn(JNIEnv *, jclass) { return g_elm && g_elm->isStn() ? JNI_TRUE : JNI_FALSE; }
 
 JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeLoadPack(JNIEnv *e, jclass, jstring path) {
     std::string err; bool ok = g_en.loadPack(jToStr(e, path), err); if (!err.empty()) cbLog(err); return ok ? JNI_TRUE : JNI_FALSE;
@@ -196,10 +258,39 @@ JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeScan(JNIEnv *e, jclass
 }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeClearAll(JNIEnv *, jclass) { if (bus() && g_en.packOk) g_en.actClearAll(*bus()); }
 
+// Control units of the loaded vehicle with how many functions of each kind they have (for the unit tabs):
+// L live data, A actuator tests, R routines / basic settings, W coding writes, C coding reads, I identification.
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeModules(JNIEnv *e, jclass) {
-    std::string o = "["; for (size_t i = 0; i < g_en.pack.mods.size(); i++) { if (i) o += ",";
-        o += "{\"i\":" + std::to_string(i) + ",\"key\":" + q(g_en.pack.mods[i].key) + ",\"name\":" + q(g_en.modName(g_en.pack.mods[i])) + "}"; }
-    o += "]"; return toJ(e, o);
+    std::string o = "[";
+    for (size_t i = 0; i < g_en.pack.mods.size(); i++) {
+        const pk::Module &m = g_en.pack.mods[i];
+        int n[128] = {0};
+        for (auto &sv : m.svc) if (!sv.cls.empty() && sv.cls != "E") n[(unsigned char)sv.cls[0] & 127]++;
+        if (i) o += ",";
+        o += "{\"i\":" + std::to_string(i) + ",\"key\":" + q(m.key) + ",\"name\":" + q(g_en.modName(m)) +
+             ",\"link\":" + std::to_string(m.link) + ",\"live\":" + std::to_string(n['L']) + ",\"tests\":" + std::to_string(n['A']) +
+             ",\"routines\":" + std::to_string(n['R']) + ",\"coding\":" + std::to_string(n['W'] + n['C']) +
+             ",\"ids\":" + std::to_string(n['I']) + ",\"dtcs\":" + std::to_string(m.dtc.size()) + "}";
+    }
+    return toJ(e, o + "]");
+}
+
+// Read one control unit: identification + faults with freeze-frame data (JSON row, "present":false if silent).
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeUnit(JNIEnv *e, jclass, jint mi) {
+    if (!bus() || !g_en.packOk || mi < 0 || mi >= (int)g_en.pack.mods.size()) return toJ(e, "{}");
+    g_en.stop = false;
+    ScanRow row; g_en.scanOne(*bus(), mi, true, row);
+    for (auto &r : g_en.scan) if (r.mod == mi) r = row;          // keep the last full check in step
+    return toJ(e, rowJson(row));
+}
+// Clear one control unit's fault memory.
+JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeClearUnit(JNIEnv *, jclass, jint mi) {
+    if (!bus() || !g_en.packOk || mi < 0 || mi >= (int)g_en.pack.mods.size()) return JNI_FALSE;
+    int proto = 0; const pk::Module &m = g_en.pack.mods[mi];
+    if (!g_en.connectModule(*bus(), m, proto)) { cbLog("[FAIL] " + g_en.modName(m) + " does not answer"); return JNI_FALSE; }
+    bool ok = g_en.clearFaults(*bus(), proto);
+    cbLog(std::string(ok ? "[OK] fault memory cleared: " : "[FAIL] could not clear: ") + g_en.modName(m) + (ok ? "" : " (" + nrcText(bus()->lastNrc) + ")"));
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeFunctions(JNIEnv *e, jclass, jint mi, jstring filter) {
@@ -212,9 +303,51 @@ JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeFunctions(JNIEnv *e, j
     o += "]"; return toJ(e, o);
 }
 
-JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeRun(JNIEnv *e, jclass, jint mi, jint entry, jdoubleArray inputs) {
+// What a function asks for before it runs, in order: [{name, unit, kind: number|choice|text|bytes, choices, min, max}].
+// Numbers are physical values; a choice sends its code; text / bytes go as strings (see pk::Pack::encode).
+// One request input as JSON: {name, unit, kind: number|choice|text|bytes, choices, min, max}. Numbers are physical
+// values; a choice sends its code; text / bytes go as strings (see pk::Pack::encode).
+static std::string inputJson(const pk::Pack &pk_, int nameIdx, int dopIdx) {
+    const pk::Dop &d = pk_.dops[dopIdx];
+    std::string kind = pk::Pack::isTextual(d) ? ((d.base == pk::B_ASCII || d.base == pk::B_UTF8 || d.base == pk::B_UNI) ? "text" : "bytes")
+                     : d.cat == pk::C_TEXT ? "choice" : "number";
+    std::string ch = "[";
+    if (kind == "choice") { bool f = true;
+        for (auto &sc : d.sc) if (sc.text >= 0 && sc.hasLo) { if (!f) ch += ","; f = false;
+            ch += "{\"v\":" + std::to_string((long long)sc.lo) + ",\"label\":" + q(pk_.S(sc.text)) + "}"; } }
+    ch += "]";
+    double mn = 0, mx = 0;
+    if (kind == "number" && d.bits > 0 && d.bits <= 32) {
+        double rlo = d.base == pk::B_INT ? -std::pow(2.0, d.bits - 1) : 0, rhi = d.base == pk::B_INT ? std::pow(2.0, d.bits - 1) - 1 : std::pow(2.0, d.bits) - 1;
+        mn = rlo; mx = rhi;
+        if ((d.cat == pk::C_LINEAR || d.cat == pk::C_SCALE) && !d.sc.empty() && d.sc[0].lin && d.sc[0].den != 0) {
+            double a = (d.sc[0].n0 + d.sc[0].n1 * rlo) / d.sc[0].den, b = (d.sc[0].n0 + d.sc[0].n1 * rhi) / d.sc[0].den;
+            mn = std::min(a, b); mx = std::max(a, b);
+        }
+    }
+    return "{\"name\":" + q(pk_.S(nameIdx)) + ",\"unit\":" + q(d.unit >= 0 ? pk_.S(d.unit) : "") + ",\"kind\":" + q(kind) +
+           ",\"choices\":" + ch + ",\"min\":" + std::to_string(mn) + ",\"max\":" + std::to_string(mx) + "}";
+}
+// What a function asks for before it runs, in order.
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeInputs(JNIEnv *e, jclass, jint mi, jint entry) {
+    if (mi < 0 || mi >= (int)g_en.pack.mods.size()) return toJ(e, "[]");
+    if (mi != g_en.curMod) g_en.selectModule(mi);
+    if (entry < 0 || entry >= (int)g_en.entries.size() || g_en.entries[entry].main < 0) return toJ(e, "[]");
+    const pk::Pack &pk_ = g_en.pack; const pk::Service &sv = pk_.mods[mi].svc[g_en.entries[entry].main];
+    std::vector<std::pair<int, int>> in; pk_.inputsOf(sv, in);
+    std::string o = "["; for (size_t k = 0; k < in.size(); k++) { if (k) o += ","; o += inputJson(pk_, in[k].first, in[k].second); }
+    return toJ(e, o + "]");
+}
+JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeRun(JNIEnv *e, jclass, jint mi, jint entry, jdoubleArray nums, jobjectArray texts) {
     if (!bus()) return JNI_FALSE;
-    pk::Inputs in; if (inputs) { jsize n = e->GetArrayLength(inputs); std::vector<jdouble> v(n); e->GetDoubleArrayRegion(inputs, 0, n, v.data()); for (auto x : v) in.push_back((double)x); }
+    pk::Inputs in;
+    jsize n = nums ? e->GetArrayLength(nums) : 0;
+    std::vector<jdouble> v(n); if (n) e->GetDoubleArrayRegion(nums, 0, n, v.data());
+    for (jsize i = 0; i < n; i++) {
+        std::string t;
+        if (texts && i < e->GetArrayLength(texts)) { jstring js = (jstring)e->GetObjectArrayElement(texts, i); t = jToStr(e, js); if (js) e->DeleteLocalRef(js); }
+        in.add((double)v[i], t);
+    }
     g_en.stop = false; return g_en.runFunction(*bus(), mi, entry, in) ? JNI_TRUE : JNI_FALSE;
 }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeLive(JNIEnv *e, jclass, jint mi, jintArray sel, jint rounds) {
@@ -224,19 +357,55 @@ JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeLive(JNIEnv *e, jclass, j
 }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeStop(JNIEnv *, jclass) { g_en.stop = true; }
 
+// Guided jobs: title, the safety / conditions note, the units they use and how many values the user chooses.
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeJobs(JNIEnv *e, jclass) {
     std::string o = "["; bool first = true;
-    for (auto &j : g_en.pack.jobs) { if (!first) o += ","; first = false;
-        o += "{\"id\":" + q(j.id) + ",\"title\":" + q(j.title) + ",\"note\":" + q(g_en.jobNote(j)) + "}"; }
-    o += "]"; return toJ(e, o);
+    for (auto &j : g_en.pack.jobs) {
+        std::string units; int asks = 0;
+        for (auto &st : j.steps) {
+            asks += Engine::askCount(st);
+            if (st.mod < 0 || st.mod >= (int)g_en.pack.mods.size()) continue;
+            std::string n = g_en.modName(g_en.pack.mods[st.mod]);
+            if (units.find(n) == std::string::npos) units += (units.empty() ? "" : " · ") + n;
+        }
+        if (!first) o += ","; first = false;
+        o += "{\"id\":" + q(j.id) + ",\"title\":" + q(j.title) + ",\"note\":" + q(g_en.jobNote(j)) + ",\"desc\":" + q(j.desc) +
+             ",\"units\":" + q(units) + ",\"asks\":" + std::to_string(asks) + ",\"steps\":" + std::to_string(j.steps.size()) + "}";
+    }
+    return toJ(e, o + "]");
 }
-JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeRunJob(JNIEnv *e, jclass, jstring id, jdoubleArray inputs) {
+// The values a job asks the user for, in step order.
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeJobInputs(JNIEnv *e, jclass, jstring id) {
+    const pk::Job *j = g_en.findJob(jToStr(e, id)); if (!j) return toJ(e, "[]");
+    std::string o = "["; bool first = true;
+    for (auto &st : j->steps) {
+        if (st.mod < 0 || st.mod >= (int)g_en.pack.mods.size()) continue;
+        const pk::Module &m = g_en.pack.mods[st.mod]; if (st.svc < 0 || st.svc >= (int)m.svc.size()) continue;
+        std::vector<std::pair<int, int>> in; g_en.pack.inputsOf(m.svc[st.svc], in);
+        for (size_t k = 0; k < st.kind.size() && k < in.size(); k++) if (st.kind[k] == pk::IN_ASK) {
+            if (!first) o += ","; first = false; o += inputJson(g_en.pack, in[k].first, in[k].second);
+        }
+    }
+    return toJ(e, o + "]");
+}
+// Run a job; the chosen values (in the order nativeJobInputs listed them) are split over the steps that ask.
+JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeRunJob(JNIEnv *e, jclass, jstring id, jdoubleArray nums, jobjectArray texts) {
     if (!bus()) return JNI_FALSE;
     const pk::Job *j = g_en.findJob(jToStr(e, id)); if (!j) return JNI_FALSE;
-    pk::Inputs in; if (inputs) { jsize n = e->GetArrayLength(inputs); std::vector<jdouble> v(n); e->GetDoubleArrayRegion(inputs, 0, n, v.data()); for (auto x : v) in.push_back((double)x); }
-    g_en.stop = false; return g_en.runJob(*bus(), *j, {in}) ? JNI_TRUE : JNI_FALSE;
+    jsize n = nums ? e->GetArrayLength(nums) : 0;
+    std::vector<jdouble> v(n); if (n) e->GetDoubleArrayRegion(nums, 0, n, v.data());
+    std::vector<pk::Inputs> asked; jsize k = 0;
+    for (auto &st : j->steps) {
+        pk::Inputs in;
+        for (int a = 0; a < Engine::askCount(st) && k < n; a++, k++) {
+            std::string t;
+            if (texts && k < e->GetArrayLength(texts)) { jstring js = (jstring)e->GetObjectArrayElement(texts, k); t = jToStr(e, js); if (js) e->DeleteLocalRef(js); }
+            in.add((double)v[k], t);
+        }
+        asked.push_back(in);
+    }
+    g_en.stop = false; return g_en.runJob(*bus(), *j, asked) ? JNI_TRUE : JNI_FALSE;
 }
-
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeVin(JNIEnv *e, jclass) { return toJ(e, g_en.vin); }
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeReportHtml(JNIEnv *e, jclass) { return toJ(e, g_en.lastHtml); }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeSetRedactVin(JNIEnv *, jclass, jboolean on) { g_en.redactVin = on; }
@@ -251,13 +420,17 @@ JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeStartRecord(JNIEnv *e
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeStopRecord(JNIEnv *, jclass) {
     if (g_recording) { g_rec.close(); g_recording = false; if (bus()) bus()->tap = nullptr; }
 }
-JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeReplay(JNIEnv *e, jclass, jstring path) {
+// Play back a recorded session as if the car were connected. Returns "" if the file is not a recording, else the
+// vehicle found in it as JSON {vin,packId,title} ("{}" when the recording has no VIN answer).
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeReplay(JNIEnv *e, jclass, jstring path) {
     ReplayBus *rb = new ReplayBus();
-    if (!rb->load(jToStr(e, path)) || !rb->open()) { delete rb; return JNI_FALSE; }
+    if (!rb->load(jToStr(e, path)) || !rb->open()) { delete rb; return toJ(e, ""); }
+    dropBuses();
     g_replay.reset(rb);
     std::string how; int k = g_en.detectVehicle(*g_replay, g_packs, how); cbLog(how);
-    if (k >= 0 && k < (int)g_packs.size()) { std::string err; g_en.loadPack(g_packs[k].path, err); }
-    return JNI_TRUE;
+    if (k < 0 || k >= (int)g_packs.size()) return toJ(e, "{}");
+    std::string err; g_en.loadPack(g_packs[k].path, err);
+    return toJ(e, "{\"vin\":" + q(g_en.vin) + ",\"packId\":" + q(g_packs[k].id) + ",\"title\":" + q(g_packs[k].title) + "}");
 }
 
 } // extern "C"

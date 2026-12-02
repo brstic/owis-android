@@ -1,161 +1,217 @@
 package com.owis.diag.ui.screen
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.owis.diag.MainViewModel
+import com.owis.diag.Link
 import com.owis.diag.UiState
+import com.owis.diag.data.UnitScan
 import com.owis.diag.ui.*
-import com.owis.diag.ui.theme.*
+import com.owis.diag.ui.theme.Status
 
 @Composable
 fun HomeScreen(
     ui: UiState,
-    vm: MainViewModel,
-    onConnect: () -> Unit,
-    onImport: () -> Unit,
-    onScan: () -> Unit,
-    onJobs: () -> Unit,
-    onModule: () -> Unit,
-    onReplay: () -> Unit,
-    onShareReport: () -> Unit,
-    onShareLogs: () -> Unit = {},
+    onConnection: () -> Unit, onCheck: () -> Unit, onOpenCheck: () -> Unit,
+    onUnit: (Int, UnitTab?) -> Unit, onService: () -> Unit, onPickVehicle: () -> Unit, onMore: () -> Unit, onImport: () -> Unit,
 ) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("OWIS", style = MaterialTheme.typography.headlineMedium, color = OnBg)
-            Spacer(Modifier.width(8.dp))
-            Text("diagnostics", style = MaterialTheme.typography.titleMedium, color = Accent)
-        }
-
-        Card {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusDot(ok = ui.connected || ui.replaying, warn = ui.busy)
-                Spacer(Modifier.width(10.dp))
+    val v = ui.vehicle
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(when { ui.replaying -> "Replay"; ui.connected -> "Connected"; else -> "Adapter" },
-                        style = MaterialTheme.typography.titleMedium, color = OnBg)
-                    Text(ui.status, style = MaterialTheme.typography.bodyMedium, color = OnMuted)
+                    Text("OWIS", style = MaterialTheme.typography.headlineMedium)
                 }
-                if (ui.busy) CircularProgressIndicator(Modifier.size(22.dp), color = Accent, strokeWidth = 2.dp)
-            }
-            Spacer(Modifier.height(14.dp))
-            if (!ui.connected) {
-                Button(onClick = onConnect, enabled = ui.dataReady && !ui.busy,
-                    modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.Filled.Usb, null); Spacer(Modifier.width(8.dp)); Text("Connect to the car", fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = onReplay, modifier = Modifier.fillMaxWidth().height(46.dp), shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.Filled.History, null); Spacer(Modifier.width(8.dp)); Text("Replay a recorded session")
-                }
-            } else {
-                OutlinedButton(onClick = vm::disconnect, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.Filled.LinkOff, null); Spacer(Modifier.width(8.dp)); Text("Disconnect")
-                }
+                ConnectionPill(ui, onConnection)
+                IconButton(onClick = onMore) { Icon(Icons.Rounded.MoreVert, "More") }
             }
         }
-
-        ui.vehicle?.let { v ->
-            Card {
-                SectionTitle("VEHICLE")
-                Spacer(Modifier.height(6.dp))
-                Text(v.title, style = MaterialTheme.typography.titleLarge, color = OnBg)
-                if (v.vin.isNotEmpty()) { Spacer(Modifier.height(4.dp)); Mono("VIN  ${v.vin}") }
-            }
-        }
-
-        if (!ui.dataReady) {
-            Card {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Info, null, tint = Warn); Spacer(Modifier.width(10.dp))
-                    Text("No vehicle data yet", style = MaterialTheme.typography.titleMedium, color = OnBg)
-                }
-                Spacer(Modifier.height(8.dp))
-                Text("OWIS ships no vehicle data. Build it on a PC from your own licensed installation " +
-                    "(build_data.py), then import the data folder and owis.keys here.",
-                    style = MaterialTheme.typography.bodyMedium, color = OnMuted)
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = onImport, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.Filled.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("Import data folder")
-                }
-            }
-        } else {
-            Card {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        SectionTitle("DATA")
-                        Spacer(Modifier.height(4.dp))
-                        Text("${ui.packs.size} vehicle lines", style = MaterialTheme.typography.titleMedium, color = OnBg)
+        when {
+            !ui.dataReady -> item {
+                Panel {
+                    EmptyState(Icons.Rounded.FolderOpen, "Add your vehicle data",
+                        "OWIS ships no vehicle data. Build it once on a PC from your own diagnostic installation " +
+                            "(Get-vehicle-data), then import that folder here — with owis.keys for coding.") {
+                        BigButton("Import data folder", Icons.Rounded.FolderOpen, onImport)
                     }
-                    Chip(if (ui.keyCount > 0) "coding: ${ui.keyCount} keys" else "no coding keys",
-                        color = if (ui.keyCount > 0) Accent else OnMuted)
+                }
+            }
+            v == null -> item {
+                Panel {
+                    EmptyState(Icons.Rounded.DirectionsCar, "Which Porsche is it?",
+                        "Connect the adapter and OWIS reads the car from its VIN — or pick the model line.") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (ui.link == Link.None) BigButton("Connect adapter", Icons.Rounded.Usb, onConnection, enabled = !ui.busy)
+                            SoftButton("Choose from the list", Icons.Rounded.Search, onPickVehicle, Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+            else -> {
+                item { VehicleCard(ui, onPickVehicle) }
+                if (ui.link == Link.None) item { ConnectHint(onConnection) }
+                item {
+                    val checking = ui.busy && ui.status.startsWith("Checking")
+                    BigButton(if (checking) "Checking every unit…" else if (ui.scanAt > 0) "Check again" else "Check car",
+                        Icons.Rounded.HealthAndSafety, onCheck, enabled = !ui.busy && ui.link != Link.None)
+                    if (checking) { Spacer(Modifier.height(8.dp)); LinearProgressIndicator(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))) }
+                }
+                if (ui.scanAt > 0) item { LastCheckCard(ui.scan.values.toList(), ui.scanAt, onOpenCheck) }
+                item {
+                    val liveIdx = ui.modules.sortedBy { Names.system(it.name).rank }.firstOrNull { it.live > 0 }?.index ?: -1
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        QuickTile(Icons.Rounded.Speed, "Live data", "Watch values move", Modifier.weight(1f), enabled = liveIdx >= 0) {
+                            onUnit(liveIdx, UnitTab.Live)
+                        }
+                        QuickTile(Icons.Rounded.Handyman, "Service", "${ui.jobs.size} guided jobs", Modifier.weight(1f), enabled = ui.jobs.isNotEmpty(),
+                            onClick = onService)
+                    }
+                }
+                if (ui.modules.isNotEmpty()) {
+                    item { SectionLabel("Control units in this car") }
+                    item {
+                        Panel(padding = 0.dp) {
+                            Spacer(Modifier.height(6.dp))
+                            ui.modules.sortedWith(compareBy({ Names.system(it.name).rank }, { it.name })).forEach { m ->
+                                val s = Names.system(m.name)
+                                val scan = ui.scan[m.index]
+                                ListRow(s.icon, s.name, s.hint, onClick = { onUnit(m.index, null) },
+                                    trailing = {
+                                        if (ui.scanAt > 0) ScanPill(scan)
+                                        else Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    })
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
                 }
             }
         }
+    }
+}
 
-        if (ui.connected || ui.replaying) {
-            Text("ACTIONS", style = MaterialTheme.typography.labelSmall, color = OnMuted)
-            ActionRow(Icons.Filled.Search, "Scan all control units", "Read and clear faults", onScan)
-            ActionRow(Icons.Filled.Tune, "Open a control unit", "Tests, routines, coding, live data", onModule)
-            ActionRow(Icons.Filled.Build, "Guided jobs", "Service, calibrations, PDK", onJobs)
-            if (ui.reportHtml.isNotEmpty())
-                ActionRow(Icons.Filled.Share, "Share the scan report", "HTML, printable", onShareReport)
-        }
+/** "Panamera (970) 2010-2016" -> "Panamera (970)" and "2010–2016". */
+fun splitTitle(t: String): Pair<String, String> {
+    val m = Regex("""^(.*?)\s+((?:19|20)\d\d\s*[-–]\s*(?:(?:19|20)\d\d|today|now)?|(?:19|20)\d\d\+?|since (?:19|20)\d\d)$""").matchEntire(t.trim())
+        ?: return t.trim() to ""
+    return m.groupValues[1].trim() to m.groupValues[2].replace("-", "–").replace(" ", "")
+}
 
-        // logs are always saved on the phone; share them off after testing on the car
-        ActionRow(Icons.Filled.Upload, "Share logs & traces", "Send the saved session files off the phone", onShareLogs)
-        if (ui.recording) Text("● Recording this session (saved on the phone)",
-            style = MaterialTheme.typography.labelSmall, color = Accent, modifier = Modifier.padding(start = 4.dp))
-
-        // session options
-        Card {
-            SectionTitle("SESSION")
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Redact VIN in reports", style = MaterialTheme.typography.bodyLarge, color = OnBg)
-                    Text("Hide the serial in the HTML report", style = MaterialTheme.typography.bodyMedium, color = OnMuted)
-                }
-                Switch(checked = ui.redactVin, onCheckedChange = { vm.setRedactVin(it) })
+@Composable
+private fun VehicleCard(ui: UiState, onPick: () -> Unit) {
+    val v = ui.vehicle ?: return
+    val (model, years) = splitTitle(v.title.ifBlank { "Porsche" })
+    Panel(onClick = onPick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBadge(Icons.Rounded.DirectionsCar, size = 60.dp)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(model, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull("Porsche", years.takeIf { it.isNotBlank() }, v.packId.takeIf { it.isNotBlank() }).joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (v.vin.isNotBlank()) Text("VIN ${v.vin}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (ui.connected) {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = vm::toggleRecord, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                    Icon(if (ui.recording) Icons.Filled.StopCircle else Icons.Filled.FiberManualRecord, null,
-                        tint = if (ui.recording) Danger else Accent)
-                    Spacer(Modifier.width(8.dp)); Text(if (ui.recording) "Stop recording" else "Record this session")
-                }
-            }
+            Text("Change", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
-        Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sub: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(16.dp), color = Surface1,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Outline), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = Accent)
+private fun ConnectHint(onConnection: () -> Unit) {
+    Surface(shape = RoundedCornerShape(18.dp), color = Status.warnBg, modifier = Modifier.fillMaxWidth().clickable(onClick = onConnection)) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.UsbOff, null, tint = Status.warn)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Adapter not connected", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text("Plug it in and turn the ignition on", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("Connect", style = MaterialTheme.typography.labelLarge, color = Status.warn)
+        }
+    }
+}
+
+@Composable
+private fun LastCheckCard(scan: List<UnitScan>, at: Long, onOpen: () -> Unit) {
+    val problems = scan.sumOf { it.faults.size }
+    val units = scan.count { it.faults.isNotEmpty() }
+    val now = scan.any { u -> u.faults.any { it.sev >= 2 } }
+    val (fg, bg) = when { problems == 0 -> Status.good to Status.goodBg; now -> Status.bad to Status.badBg; else -> Status.warn to Status.warnBg }
+    Panel(onClick = onOpen) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBadge(if (problems == 0) Icons.Rounded.CheckCircle else Icons.Rounded.Warning, fg, bg, 48.dp)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = OnBg)
-                Text(sub, style = MaterialTheme.typography.bodyMedium, color = OnMuted)
+                Text(if (problems == 0) "No problems found" else "$problems problem${if (problems == 1) "" else "s"} in $units unit${if (units == 1) "" else "s"}",
+                    style = MaterialTheme.typography.titleMedium)
+                Text("${scan.size} units answered · ${ago(at)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Icon(Icons.Filled.ChevronRight, null, tint = OnMuted)
+            Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+@Composable
+private fun QuickTile(icon: ImageVector, title: String, text: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Surface(onClick = onClick, enabled = enabled, modifier = modifier, shape = CardShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp) {
+        Column(Modifier.padding(16.dp).alpha(if (enabled) 1f else 0.4f)) {
+            IconBadge(icon, size = 44.dp)
+            Spacer(Modifier.height(12.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Status of one unit after a check. */
+@Composable
+fun ScanPill(s: UnitScan?) = when {
+    s == null || !s.present -> Pill("Not found", Status.muted, Status.mutedBg)
+    s.faults.isEmpty() -> Pill("OK", Status.good, Status.goodBg, Icons.Rounded.Check)
+    else -> {
+        val (fg, bg) = if (s.faults.any { it.sev >= 2 }) Status.bad to Status.badBg else Status.warn to Status.warnBg
+        Pill("${s.faults.size} problem${if (s.faults.size == 1) "" else "s"}", fg, bg)
+    }
+}
+
+/** The small "Connected / Not connected / Demo" pill at the top. */
+@Composable
+fun ConnectionPill(ui: UiState, onClick: () -> Unit) {
+    val (text, fg, bg) = when (ui.link) {
+        Link.Adapter -> Triple("Connected", Status.good, Status.goodBg)
+        Link.Demo -> Triple("Demo mode", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
+        Link.Replay -> Triple("Playback", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
+        Link.None -> Triple(if (ui.connecting) "Connecting…" else "Not connected", Status.muted, Status.mutedBg)
+    }
+    Row(Modifier.clip(RoundedCornerShape(50)).background(bg).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(9.dp).clip(CircleShape).background(fg))
+        Spacer(Modifier.width(7.dp))
+        Text(text, style = MaterialTheme.typography.labelMedium, color = fg)
+    }
+}
+
+fun ago(t: Long): String {
+    val s = (System.currentTimeMillis() - t) / 1000
+    return when {
+        s < 60 -> "just now"
+        s < 3600 -> "${s / 60} min ago"
+        s < 86400 -> "${s / 3600} h ago"
+        else -> "${s / 86400} days ago"
     }
 }

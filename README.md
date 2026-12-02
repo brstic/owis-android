@@ -18,25 +18,36 @@
 ---
 
 > ⚠️ **Development preview — not yet confirmed on a car from the phone.** The desktop engine is confirmed on a real
-> Porsche; this app wraps that same engine over USB. Try it and report back with the session log.
+> Porsche; this app wraps that same engine. Try it and report back with the session log (More ▸ Share logs & recordings).
 
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/home.png" width="24%" alt="Home">
-  <img src="docs/screenshots/faults.png" width="24%" alt="Scan">
-  <img src="docs/screenshots/fault-detail.png" width="24%" alt="Fault detail">
-  <img src="docs/screenshots/jobs.png" width="24%" alt="Guided jobs">
+  <img src="docs/screenshots/home.png" width="19%" alt="Home">
+  <img src="docs/screenshots/check.png" width="19%" alt="Check">
+  <img src="docs/screenshots/fault.png" width="19%" alt="Fault detail">
+  <img src="docs/screenshots/live.png" width="19%" alt="Live data">
+  <img src="docs/screenshots/connect.png" width="19%" alt="Connect">
 </p>
 
-<p align="center"><sub>Home · scan of every control unit · a fault with its freeze-frame data · guided jobs.
-Home is a real phone (Moto G60, Android 12); the populated views are a replayed, VIN-redacted session.</sub></p>
+<p align="center"><sub>Home · check of every control unit · a fault with what was recorded when it happened · live data ·
+choosing the adapter. A real phone (Moto G60, Android 12) in demo mode: a simulated car with a made-up VIN.</sub></p>
 
 ## What it is
 
 A native Android app that runs the **portable OWIS diagnostic engine** (the exact `src/*.h` from the desktop
-project, compiled with the NDK) and talks to the car through a **Tactrix OpenPort 2.0** plugged into the phone with a
-USB-OTG / USB-C cable. Everything the desktop tool does on the CAN bus, it does here:
+project, compiled with the NDK) and talks to the car through one of:
+
+- a **Tactrix OpenPort 2.0** on a USB-OTG / USB-C cable — raw CAN, so every unit, including those behind the gateway;
+- a **vLinker** (Vgate) or **OBDLink** — STN chip, over **USB, Bluetooth (classic or BLE) or Wi-Fi**;
+- any **ELM327**-compatible adapter over the same three links.
+
+An ELM327 reaches the units on the diagnostic CAN and the K-line; the units behind the gateway (VW TP 2.0: doors,
+seats …) need raw CAN, so the OpenPort 2.0. Requests longer than 7 bytes (some service resets, coding) need an STN
+chip (vLinker, OBDLink) — a plain ELM327 refuses them and the app says so. **Demo mode** runs everything against a
+simulated car, no adapter needed.
+
+What it does:
 
 - **Scan** every control unit, read and **clear faults** with their freeze-frame data.
 - **Guided jobs**, one tap each: service reset, bleeding, calibrations, PDK teach-in, adaptation resets …
@@ -72,11 +83,13 @@ The engine is unchanged; the Android-specific parts are small and self-contained
   `isotp.h` / `tp20.h` run ISO-TP and VW TP 2.0 on top.
 - **`app/src/main/java/com/owis/diag/usb/Op2Usb.kt`** — opens the adapter over the Android USB host API (bulk
   transfers on the CDC-data interface) and hands the bytes to native code.
+- **`app/src/main/cpp/elm_bus.h`** + **`usb/ElmLinks.kt`** — ELM327 / STN: AT setup, headers and reply filter,
+  flow control, multi-frame answers, `STPX` for long requests, K-line wake-up; the byte link is USB-serial
+  (CH340 / FTDI / CP210x / PL2303), Bluetooth SPP, BLE GATT serial or Wi-Fi TCP.
 - **`owis_jni.cpp`** — the JNI bridge: the engine runs in native code, USB I/O and log/live callbacks cross back to
   Kotlin.
 
-K-line (996 / 986 / 955) is not available over the OpenPort 2.0 yet — those cars need an adapter that does the K-line
-init. Everything on CAN works.
+K-line (996 / 986 / 955) is not available over the OpenPort 2.0 yet; an ELM327 / vLinker does the K-line init itself.
 
 ## Vehicle data (and coding keys)
 
@@ -124,14 +137,22 @@ The engine headers under `app/src/main/cpp/engine/` are vendored from the deskto
   tools/op2-cli/build.sh                                   # builds ./op2-cli for macOS/Linux
   ./op2-cli /dev/cu.usbmodemXXXX <data-dir> probe          # or: detect | scan  (plug into the car's OBD port)
   ```
-- **Not yet verified:** a full scan on a **car** (needs the adapter in the OBD port with the ignition on), and K-line
-  init over the adapter (the OpenPort 2.0 library stubs the fast-init). This is the **same open item as desktop
-  OWIS**, whose on-car confirmation is also pending. Please report back with a recorded session.
+- **ELM327 / vLinker path, against an emulator:** `tools/elm-sim` is an ELM327 emulator in front of the simulated
+  car, served on TCP like a Wi-Fi adapter. From the phone (ELM327 / vLinker ▸ Wi-Fi ▸ the computer's IP) the app
+  set the adapter up, read the VIN (multi-frame), checked every unit, showed live data and ran a service reset —
+  as an STN/vLinker (8-byte request via `STPX`) and as a cheap clone without `ATCRA` / `ATFCSH` / `STPX` (same
+  check result; the 8-byte request refused with a clear message). TP 2.0 units are skipped over ELM, as expected.
+
+  ```sh
+  tools/elm-sim/run.sh 35000 --stn        # or --clone, or nothing for a plain ELM327 v1.5
+  ```
+- **Not yet verified:** the app on a **car**, and a real ELM327 / vLinker. The desktop OWIS engine underneath has
+  been used on a real Porsche. Please report back with a recorded session.
 
 ## Hardware
 
-- A **Tactrix OpenPort 2.0** (VID `0403`, PID `CC4B/CC4C/CC4D`).
-- A **USB-OTG** adapter/cable for your phone (USB-C or micro-USB host mode).
+- A **Tactrix OpenPort 2.0** (VID `0403`, PID `CC4B/CC4C/CC4D`) with a **USB-OTG** cable, or
+- a **vLinker** / **OBDLink** / **ELM327** over USB-OTG, Bluetooth or Wi-Fi.
 - Ignition on, engine off, a battery charger recommended.
 
 ## Credits
@@ -139,6 +160,7 @@ The engine headers under `app/src/main/cpp/engine/` are vendored from the deskto
 - Diagnostic engine: [OWIS](https://github.com/brstic/owis) (MIT).
 - OpenPort 2.0 J2534 library: [roffe/libj2534_openport2](https://github.com/roffe/libj2534_openport2) (Apache-2.0),
   vendored under `app/src/main/cpp/op2lib/` with its `LICENSE` and `NOTICE`.
+- USB-serial drivers for ELM327 / vLinker: [mik3y/usb-serial-for-android](https://github.com/mik3y/usb-serial-for-android) (MIT).
 
 ---
 

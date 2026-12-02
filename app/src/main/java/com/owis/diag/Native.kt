@@ -2,30 +2,42 @@ package com.owis.diag
 
 import com.owis.diag.usb.UsbLink
 
-/** Thin JNI surface over the portable OWIS engine (libowis.so). */
+/** Thin JNI surface over the portable OWIS engine (libowis.so). Called from one worker thread only. */
 object Native {
     init { System.loadLibrary("owis") }
 
     external fun nativeRegister(usb: UsbLink, cb: NativeCallbacks)
     external fun nativeSetup(packPaths: String, keyFile: String, reportDir: String): String
     external fun nativeKeyCount(): Int
+    /** OpenPort 2.0 over USB (the Op2Usb link registered above). */
     external fun nativeConnect(): Boolean
+    /** The byte link an ELM327 / vLinker is reached through (null clears it). */
+    external fun nativeSetLink(link: UsbLink?)
+    /** Talk to an ELM327 over the link; its version text, or "" when nothing answered. */
+    external fun nativeConnectElm(): String
+    external fun nativeIsStn(): Boolean
+    /** Demo mode: a simulated car answers. */
+    external fun nativeUseSimulator(): Boolean
     external fun nativeDisconnect()
     external fun nativeLoadPack(path: String): Boolean
     external fun nativeDetect(): String
     external fun nativeScan(): String
     external fun nativeClearAll()
     external fun nativeModules(): String
+    external fun nativeUnit(moduleIndex: Int): String
+    external fun nativeClearUnit(moduleIndex: Int): Boolean
     external fun nativeFunctions(moduleIndex: Int, filter: String): String
-    external fun nativeRun(moduleIndex: Int, entry: Int, inputs: DoubleArray?): Boolean
+    external fun nativeInputs(moduleIndex: Int, entry: Int): String
+    external fun nativeRun(moduleIndex: Int, entry: Int, nums: DoubleArray?, texts: Array<String>?): Boolean
     external fun nativeLive(moduleIndex: Int, sel: IntArray?, rounds: Int)
     external fun nativeStop()
     external fun nativeJobs(): String
-    external fun nativeRunJob(id: String, inputs: DoubleArray?): Boolean
+    external fun nativeJobInputs(id: String): String
+    external fun nativeRunJob(id: String, nums: DoubleArray?, texts: Array<String>?): Boolean
     external fun nativeVin(): String
     external fun nativeReportHtml(): String
     external fun nativeSetRedactVin(on: Boolean)
     external fun nativeStartRecord(path: String): Boolean
     external fun nativeStopRecord()
-    external fun nativeReplay(path: String): Boolean
+    external fun nativeReplay(path: String): String
 }
