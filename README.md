@@ -17,8 +17,8 @@
 
 ---
 
-> ⚠️ **Development preview — not yet confirmed on a car from the phone.** The desktop engine is confirmed on a real
-> Porsche; this app wraps that same engine. Try it and report back with the session log (More ▸ Share logs & recordings).
+> ⚠️ **Development preview.** First car session from the phone done (Panamera 970 over a vLinker: VIN, faults,
+> clearing faults); the rest is not yet confirmed on a car. Try it and report back with the session log (More ▸ Share logs & recordings).
 
 ## Screenshots
 
@@ -146,8 +146,13 @@ The engine headers under `app/src/main/cpp/engine/` are vendored from the deskto
   ```sh
   tools/elm-sim/run.sh 35000 --stn        # or --clone, or nothing for a plain ELM327 v1.5
   ```
-- **Not yet verified:** the app on a **car**, and a real ELM327 / vLinker. The desktop OWIS engine underneath has
-  been used on a real Porsche. Please report back with a recorded session.
+- **On a car, over a vLinker (2026-12-03):** a Panamera 970 (model year 2010), phone app + vLinker. The app set the
+  adapter up, read the VIN (KWP from the engine unit) and recognised the car, read faults with their recorded
+  details from the airbag and parking-assistant units, read the engine unit's identification (KWP) and **cleared the
+  parking assistant's fault memory**. That session found two bugs, fixed since: codes with only "not tested" status
+  bits were listed as faults, and the Info tab flooded the log when a unit is a different version than the data.
+- **Not yet verified on a car:** a full check of every unit, live data, service jobs and coding writes from the
+  phone, and the OpenPort 2.0 from the phone. Please report back with a recorded session.
 
 ## Hardware
 
