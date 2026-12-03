@@ -456,7 +456,7 @@ private fun ValueView(r: com.owis.diag.data.ReadResult?, placeholder: String) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     when {
         r == null -> Text(placeholder, style = MaterialTheme.typography.titleSmall, color = muted)
-        !r.ok || r.values.size <= 1 -> Text(Names.choice(r.display()), style = MaterialTheme.typography.titleSmall,
+        !r.ok || r.values.size <= 1 -> Text(if (!r.ok) "The unit did not give this value" else Names.choice(r.display()), style = MaterialTheme.typography.titleSmall,
             color = if (r.ok) MaterialTheme.colorScheme.onSurface else muted)
         else -> Column(Modifier.padding(top = 2.dp)) {
             r.values.forEach { v ->
@@ -539,11 +539,13 @@ private fun CodingTab(ui: UiState, vm: MainViewModel) {
 // ---- Info ----------------------------------------------------------------------------------------------------------
 
 /** "part no. 970343" -> ("Part no.", "970343"): the label is everything before the last word. */
-private fun identRows(ident: String): List<Pair<String, String>> =
-    ident.split(" | ", "  ", "\n").map { it.trim() }.filter { it.isNotEmpty() }.map { l ->
-        val k = l.lastIndexOf(' ')
-        if (k <= 0) "" to l else l.substring(0, k).replaceFirstChar { it.uppercase() } to l.substring(k + 1)
+private fun identRows(ident: String): List<Pair<String, String>> {
+    val labels = listOf("part no." to "Part number", "SW" to "Software", "HW" to "Hardware", "system" to "System")
+    return ident.split(" | ").map { it.trim() }.filter { it.isNotEmpty() }.map { l ->
+        val hit = labels.firstOrNull { l.startsWith(it.first + " ") }
+        if (hit != null) hit.second to l.substring(hit.first.length).trim() else "Identification" to l.replace(Regex("\\s{2,}"), " ")
     }
+}
 
 @Composable
 private fun InfoTab(ui: UiState, vm: MainViewModel, connected: Boolean) {
@@ -567,7 +569,10 @@ private fun InfoTab(ui: UiState, vm: MainViewModel, connected: Boolean) {
                 val rows = identRows(ui.unit?.ident.orEmpty())
                 if (rows.isNotEmpty()) Spacer(Modifier.height(10.dp))
                 rows.forEach { (k, v) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    if (v.length > 22) Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text(k, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(v, style = MaterialTheme.typography.titleSmall)
+                    } else Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Text(k, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                         Text(v, style = MaterialTheme.typography.titleSmall)
                     }
@@ -577,10 +582,18 @@ private fun InfoTab(ui: UiState, vm: MainViewModel, connected: Boolean) {
             }
         }
         if (connected && ids.isNotEmpty()) {
+            val done = ids.all { ui.values.containsKey(it.index) }
+            val missing = ids.count { ui.values[it.index]?.ok == false }
+            val shownIds = if (done) ids.filter { ui.values[it.index]?.ok == true } else ids
             item { SectionLabel("Details") }
-            item {
+            if (done && shownIds.isEmpty()) item {
+                Panel { Text("The unit did not give any of the ${ids.size} details the data lists for it — it is probably a different " +
+                    "version. The identification above came from the unit itself.", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            if (shownIds.isNotEmpty()) item {
                 Panel {
-                    ids.forEachIndexed { k, f ->
+                    shownIds.forEachIndexed { k, f ->
                         if (k > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         val r = ui.values[f.index]
                         Column(Modifier.padding(vertical = 6.dp)) {
@@ -589,6 +602,10 @@ private fun InfoTab(ui: UiState, vm: MainViewModel, connected: Boolean) {
                         }
                     }
                 }
+            }
+            if (done && missing > 0 && shownIds.isNotEmpty()) item {
+                Text("$missing more ${if (missing == 1) "detail is" else "details are"} not offered by this unit version.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
             }
             item {
                 SoftButton("Read again", Icons.Rounded.Refresh, { vm.readUnit(); vm.readValues(ids.map { it.index }) }, Modifier.fillMaxWidth(), enabled = !ui.busy)

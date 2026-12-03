@@ -28,8 +28,11 @@ struct Dtc {             // one fault as reported by the control unit
 static inline bool parseUds1902(const std::vector<uint8_t> &r, std::vector<Dtc> &out) {
     out.clear();
     if (r.size() < 3 || r[0] != 0x59 || r[1] != 0x02) return false;
+    // A DTC whose status has none of testFailed / failedThisCycle / pending / confirmed / failedSinceClear /
+    // warningLamp (only "not tested yet" bits, e.g. 0x50 right after a clear, or 0x00) is not a fault: the unit
+    // just lists the codes it supports. Seen on a Panamera 970 parking assistant (25 such codes after a clear).
     for (size_t i = 3; i + 4 <= r.size(); i += 4)
-        out.push_back({(uint32_t)((r[i] << 16) | (r[i+1] << 8) | r[i+2]), 24, r[i+3]});
+        if (r[i+3] & 0xAF) out.push_back({(uint32_t)((r[i] << 16) | (r[i+1] << 8) | r[i+2]), 24, r[i+3]});
     return true;
 }
 // KWP2000 18 xx response: 58 <count> { DTC_hi DTC_lo status } ...

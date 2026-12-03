@@ -372,12 +372,15 @@ JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeReadValues(JNIEnv *e, 
     std::vector<jint> v; if (sel) { jsize n = e->GetArrayLength(sel); v.resize(n); if (n) e->GetIntArrayRegion(sel, 0, n, v.data()); }
     g_en.stop = false;
     if (!g_en.connectModule(*bus(), m, proto)) return toJ(e, "[]");
-    std::string o = "["; bool first = true;
+    std::string o = "["; bool first = true; int asked = 0, refused = 0;
+    auto keepOut = g_en.onOut, keepLog = g_en.onLog;                  // quiet: one summary line instead of a line per value
+    g_en.onOut = [](const std::string &) {}; g_en.onLog = [](const std::string &) {};
     for (jint ei : v) {
         if (g_en.stop) break;
         if (ei < 0 || ei >= (int)g_en.entries.size() || g_en.entries[ei].main < 0) continue;
         std::vector<pk::Value> vals;
         bool ok = g_en.runService(*bus(), m, g_en.entries[ei].main, proto, {}, vals, true);
+        asked++; if (!ok) refused++;
         if (!first) o += ","; first = false;
         o += "{\"i\":" + std::to_string(ei) + ",\"ok\":" + (ok ? "true" : "false") + ",\"values\":[";
         bool f2 = true;
@@ -389,6 +392,9 @@ JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeReadValues(JNIEnv *e, 
         }
         o += "]}";
     }
+    g_en.onOut = keepOut; g_en.onLog = keepLog;
+    cbLog("[read] " + g_en.modName(m) + ": " + std::to_string(asked - refused) + " of " + std::to_string(asked) + " values answered" +
+          (refused ? " (" + std::to_string(refused) + " not offered by this unit version)" : ""));
     return toJ(e, o + "]");
 }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeLive(JNIEnv *e, jclass, jint mi, jintArray sel, jint rounds) {

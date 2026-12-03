@@ -267,12 +267,13 @@ public:
             if (readFaults(b, m.proto, mr) || mr.present) {
                 if (withIdent) { if (mr.proto == PROTO_KWP) identKwp(b, mr.ident); else identUds(b, mr.ident); }
                 row.req = (uint32_t)pp.first; row.present = true; row.proto = mr.proto; row.ident = mr.ident;
-                int n = 0;
+                int n = 0; bool snapOk = true;                  // a unit that refuses 19 04 once is not asked again
                 for (const Dtc &d : mr.dtcs) {
                     FaultRow fr; fr.d = d; fr.text = dtcTextOf(m, d);
                     if (envOnScan && mr.proto == PROTO_UDS && n++ < 25 && !stop) {
                         fr.env = readEnv(b, m, d);
-                        std::string snap = readSnapshot(b, m, d);
+                        std::string snap = snapOk ? readSnapshot(b, m, d) : "";
+                        if (snap.empty() && (b.lastNrc == 0x12 || b.lastNrc == 0x11)) snapOk = false;
                         if (!snap.empty()) fr.env += (fr.env.empty() ? "" : " | ") + std::string("snapshot: ") + snap;
                     }
                     row.faults.push_back(fr);
