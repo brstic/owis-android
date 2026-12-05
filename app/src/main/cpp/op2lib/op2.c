@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
+ * Modified for OWIS for Android: an Android USB transport (OP2_ANDROID_USB) in place of the tty, a new log
+ * file per connection, and raw frame / payload hex in the log (OP2_J2534_LOG) for adapter-level faults.
+ *
  * libj2534_openport2 - a native Linux SAE J2534-1 v04.04 driver for the
  * Tactrix OpenPort 2.0 (USB VID 0403 PID CC4D).
  *
@@ -73,7 +76,8 @@ static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
 static void op2_log_init(void)
 {
     const char *path = getenv("OP2_J2534_LOG");
-    if (path && *path && !g_log)
+    if (g_log) { fclose(g_log); g_log = NULL; }   /* a new file per connection */
+    if (path && *path)
         g_log = fopen(path, "a");
 }
 
@@ -495,6 +499,12 @@ static int read_token(op2_dev *d, op2_reply *rep, PASSTHRU_MSG *msg, uint32_t ti
         if (rd_byte(d, deadline, &len) <= 0) return TOK_NONE;
         if (len < 9) return TOK_NONE;  /* len is u8, payload holds 512 */
         if (rd_exact(d, deadline, payload, len) <= 0) return TOK_NONE;
+        if (g_log) {                     /* raw frame as the adapter delivered it */
+            char hx[3 * OP2_LINE_MAX + 1]; size_t k, o = 0;
+            for (k = 0; k < len && o + 4 < sizeof(hx); k++) o += (size_t)snprintf(hx + o, sizeof(hx) - o, "%02X ", payload[k]);
+            hx[o] = 0;
+            op2_log("RXF ar%c len=%u: %s", c, (unsigned)len, hx);
+        }
         if (msg) {
             uint32_t datalen = (uint32_t)len - 9;
             memset(msg, 0, sizeof(*msg));
@@ -587,7 +597,13 @@ static __attribute__((format(printf, 6, 7))) long op2_command(op2_dev *d, op2_re
     if (n < 0) return ERR_FAILED;
     n += snprintf(cmd + n, sizeof(cmd) - n - 1, " %u\r\n", seq);
 
-    op2_log("TX: %.*s%s", n - 2, cmd, body_len ? " (+payload)" : "");
+    if (g_log && body_len) {
+        char hx[3 * 64 + 1]; size_t k, o = 0;
+        for (k = 0; k < body_len && k < 64; k++) o += (size_t)snprintf(hx + o, sizeof(hx) - o, "%02X ", ((const unsigned char *)body)[k]);
+        hx[o] = 0;
+        op2_log("TX: %.*s + %s", n - 2, cmd, hx);
+    } else
+        op2_log("TX: %.*s", n - 2, cmd);
     if (!port_write(d, cmd, (size_t)n)) return ERR_DEVICE_NOT_CONNECTED;
     if (body && body_len && !port_write(d, body, body_len)) return ERR_DEVICE_NOT_CONNECTED;
 

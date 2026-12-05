@@ -7,7 +7,8 @@ data class PackInfo(val id: String, val title: String, val path: String)
 data class Vehicle(val vin: String, val packId: String, val title: String)
 /** sev: 2 = happening now, 1 = stored / earlier. */
 data class Fault(val code: String, val text: String, val status: String, val detail: String, val sev: Int, val env: String)
-data class UnitScan(val mod: Int, val name: String, val id: Int, val present: Boolean, val proto: String, val ident: String, val faults: List<Fault>)
+data class UnitScan(val mod: Int, val name: String, val id: Int, val present: Boolean, val proto: String, val ident: String, val faults: List<Fault>,
+                    val note: String = "")
 /** A control unit of the loaded vehicle, with how many functions of each kind it has. link: 0 CAN, 1 K-line, 2 VW TP 2.0. */
 data class ModuleRef(val index: Int, val key: String, val name: String, val link: Int,
                      val live: Int, val tests: Int, val routines: Int, val coding: Int, val ids: Int, val dtcs: Int)
@@ -18,7 +19,8 @@ data class InputDef(val name: String, val unit: String, val kind: String, val ch
 
 data class ReadVal(val name: String, val text: String, val unit: String)
 /** What one read function returned: ok = the unit answered; values in its order. */
-data class ReadResult(val index: Int, val ok: Boolean, val values: List<ReadVal>) {
+/** odd = the unit answered, but with data that belongs to no question (it is confused). */
+data class ReadResult(val index: Int, val ok: Boolean, val values: List<ReadVal>, val odd: Boolean = false) {
     /** One line for a list: a single value as "text unit", several as "name: text unit" joined. */
     fun display(): String = when {
         !ok -> "No answer"
@@ -38,7 +40,8 @@ object Parse {
         val fa = o.optJSONArray("faults") ?: JSONArray()
         return UnitScan(o.optInt("mod", -1), o.optString("name"), o.optInt("id"), o.optBoolean("present", true), o.optString("proto"), o.optString("ident"),
             (0 until fa.length()).map { j -> val f = fa.getJSONObject(j)
-                Fault(f.optString("code"), f.optString("text"), f.optString("status"), f.optString("detail"), f.optInt("sev", 1), f.optString("env")) })
+                Fault(f.optString("code"), f.optString("text"), f.optString("status"), f.optString("detail"), f.optInt("sev", 1), f.optString("env")) },
+            o.optString("note"))
     }
     fun scan(json: String) = list(json) { unit(it) }
     fun unitOne(json: String): UnitScan? = runCatching { val o = JSONObject(json); if (!o.has("mod")) null else unit(o) }.getOrNull()
@@ -57,7 +60,7 @@ object Parse {
     }
     fun reads(json: String) = list(json) { o ->
         val a = o.optJSONArray("values") ?: JSONArray()
-        ReadResult(o.getInt("i"), o.optBoolean("ok"), (0 until a.length()).map { k -> a.getJSONObject(k).let { ReadVal(it.optString("name"), it.optString("text"), it.optString("unit")) } })
+        ReadResult(o.getInt("i"), o.optBoolean("ok"), (0 until a.length()).map { k -> a.getJSONObject(k).let { ReadVal(it.optString("name"), it.optString("text"), it.optString("unit")) } }, o.optBoolean("odd"))
     }
     fun vehicle(json: String): Vehicle? = runCatching {
         val o = JSONObject(json); if (!o.has("packId")) null else Vehicle(o.optString("vin"), o.getString("packId"), o.optString("title"))

@@ -39,7 +39,9 @@ struct Module {
 // in[k] / kind[k] describe input k of the step's function: IN_FIXED uses in[k], IN_ASK is chosen by the
 // user, IN_YEAR.. are filled with today's date when the job runs.
 enum InKind { IN_FIXED = 0, IN_ASK = 1, IN_YEAR = 2, IN_YEAR2 = 3, IN_MONTH = 4, IN_DAY = 5, IN_YMD = 6 };   // IN_YMD: 3 bytes yy mm dd
-struct JobStep { int mod = -1, svc = -1; bool ask = false; std::vector<double> in; std::vector<int> kind; std::string label; };
+// alts: the same step for other unit versions (e.g. an older record layout); the engine picks the one the
+// fitted unit really has before asking for values (Engine::resolveJob).
+struct JobStep { int mod = -1, svc = -1; bool ask = false; std::vector<double> in; std::vector<int> kind; std::string label; std::vector<JobStep> alts; };
 struct Job { std::string id, title, desc, warn; std::vector<JobStep> steps; };
 
 struct Value { std::string name, text, unit; double num = NAN, raw = NAN; int depth = 0; };
@@ -94,14 +96,20 @@ public:
         sfd = j["sfd"].i() != 0;
         for (auto &jb : j["jobs"].a) {
             Job o; o.id = jb["id"].s; o.title = jb["t"].s; o.desc = jb["d"].s; o.warn = jb["w"].s;
-            for (auto &st : jb["steps"].a) {
-                JobStep js; js.mod = st[0].i(); js.svc = st[1].i(); js.ask = st[2].i() != 0;
+            auto stepOf = [&](const JVal &st, JobStep &js) -> bool {
+                js.mod = st[0].i(); js.svc = st[1].i(); js.ask = st[2].i() != 0;
                 for (auto &x : st[3].a) {
                     int k = x.isNull() ? IN_ASK : x.t != JVal::STR ? IN_FIXED : x.s == "$Y" ? IN_YEAR : x.s == "$y" ? IN_YEAR2 : x.s == "$M" ? IN_MONTH : x.s == "$D" ? IN_DAY : x.s == "$ymd" ? IN_YMD : IN_ASK;
                     js.in.push_back(k == IN_FIXED ? x.n : 0); js.kind.push_back(k);
                 }
                 js.label = st[4].s;
-                if (js.mod >= 0 && js.mod < (int)mods.size() && js.svc >= 0 && js.svc < (int)mods[js.mod].svc.size()) o.steps.push_back(js);
+                return js.mod >= 0 && js.mod < (int)mods.size() && js.svc >= 0 && js.svc < (int)mods[js.mod].svc.size();
+            };
+            for (auto &st : jb["steps"].a) {
+                JobStep js;
+                if (!stepOf(st, js)) continue;
+                for (auto &alt : st[5].a) { JobStep a; if (stepOf(alt, a)) js.alts.push_back(a); }
+                o.steps.push_back(js);
             }
             if (!o.steps.empty() && o.steps.size() == jb["steps"].a.size()) jobs.push_back(std::move(o));
         }

@@ -17,8 +17,9 @@
 
 ---
 
-> ⚠️ **Development preview.** First car session from the phone done (Panamera 970 over a vLinker: VIN, faults,
-> clearing faults); the rest is not yet confirmed on a car. Try it and report back with the session log (More ▸ Share logs & recordings).
+> ⚠️ **Development preview.** Tested from the phone on a Panamera 970, over a vLinker and over an OpenPort 2.0:
+> VIN, a full check of the car, clearing faults, value reads and a coding write (battery registration). Live data and
+> most service jobs are not yet confirmed on a car. Try it and report back with the session log (More ▸ Share logs & recordings).
 
 ## Screenshots
 
@@ -151,8 +152,18 @@ The engine headers under `app/src/main/cpp/engine/` are vendored from the deskto
   details from the airbag and parking-assistant units, read the engine unit's identification (KWP) and **cleared the
   parking assistant's fault memory**. That session found two bugs, fixed since: codes with only "not tested" status
   bits were listed as faults, and the Info tab flooded the log when a unit is a different version than the data.
-- **Not yet verified on a car:** a full check of every unit, live data, service jobs and coding writes from the
-  phone, and the OpenPort 2.0 from the phone. Please report back with a recorded session.
+- **On a car, over an OpenPort 2.0 (2026-12-05):** the same Panamera 970, phone app + Tactrix OpenPort 2.0 over
+  USB-OTG. Covered: VIN and model detection, a **full check of the car** (20 units answering, 27 faults with their
+  recorded details), **clear all** (every unit confirmed), identification and value reads, VW TP 2.0 queries, the
+  Gateway's **security unlock** and a real **coding write**: the new 12 V battery was registered in the Gateway, and
+  read back afterwards with the new values. Bugs that session found, fixed since:
+  - the battery job used the newer battery record, which early 970 Gateways do not have. The job now picks the
+    variant the fitted Gateway has before asking for values, and never writes a record the unit refuses to read.
+  - a unit that answers with data belonging to no question (the parking assistant, right after a clear, replied
+    `7F 3F 11` to everything) showed as "0 faults". It is now reported as "not read: the unit is confused".
+  - the "Clearing…" spinner on the check screen stayed after clearing had finished.
+- **Not yet verified on a car:** live data graphs and the other service jobs. Please report back with a recorded
+  session.
 
 ## Hardware
 

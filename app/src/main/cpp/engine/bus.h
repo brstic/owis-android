@@ -39,6 +39,9 @@ public:
     bool fast = false;                       // simulated / replayed link: no real-time waiting needed
     std::function<void(char dir, uint32_t id, const std::vector<uint8_t> &)> tap;   // session recorder ('T' / 'R')
     std::function<void(const std::string &)> onError;
+    // Answers that belong to no question we asked (e.g. a unit that replies "7F 3F 11" to everything after it
+    // got confused). Counted, so a read can say "the unit answers nonsense" instead of "not offered".
+    unsigned odd = 0; std::vector<uint8_t> lastOdd;
 
     virtual ~Bus() {}
     virtual bool open() = 0;
@@ -71,6 +74,7 @@ public:
                 if (out[2] == 0x78) { t0 = nowMs(); tmo = 8000; continue; }
                 return false;
             }
+            if (!out.empty()) { odd++; lastOdd = out; }
         }
         return false;
     }

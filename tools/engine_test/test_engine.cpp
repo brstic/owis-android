@@ -202,6 +202,65 @@ int main(int argc, char **argv) {
         printf("car-replay: real env values kept, unset fields -> not recorded\n");
     }
 
+    // ---- a unit that answers "7F 3F 11" to every question (Panamera 970 parking assistant right after a clear,
+    // 2026-12-05): it must not show as "0 faults / all good" but say that the unit is confused.
+    {
+        struct Confused : Bus {
+            std::vector<uint8_t> q;
+            bool open() override { return true; } void close() override {}
+            bool sendRaw(const std::vector<uint8_t> &p) override { q = p; return true; }
+            bool recvRaw(std::vector<uint8_t> &out, unsigned) override {
+                if (q.empty()) return false; q.clear();
+                if (rxId != 0x774) return false;                  // only the parking assistant is on the bus
+                out = {0x7F, 0x3F, 0x11}; return true;
+            }
+        } cb;
+        int pa = -1; for (size_t i = 0; i < en.pack.mods.size(); i++) for (auto &pp : en.pack.mods[i].ids) if (pp.first == 0x70A) pa = (int)i;
+        CHECK(pa >= 0);
+        if (pa >= 0) {
+            ScanRow row; en.scanOne(cb, pa, false, row);
+            CHECK(row.present && row.faults.empty());
+            CHECK(has(row.note, "does not match the question") && has(row.note, "7F 3F 11"));
+            printf("confused unit: flagged (%s)\n", row.note.substr(0, 40).c_str());
+        }
+        // a normal unit (the simulated car) gets no such note
+        sim::SimBus sb; ScanRow ok; for (size_t i = 0; i < en.pack.mods.size(); i++) if (!en.pack.mods[i].ids.empty() && en.pack.mods[i].ids[0].first == 0x755) en.scanOne(sb, (int)i, false, ok);
+        CHECK(ok.present && ok.note.empty());
+    }
+
+    // ---- battery registration on an early 970 Gateway (SW 0046, car 2026-12-05): it has only the older record
+    // 000D and refuses 000E as out of range. The job must switch to the older variant before asking for values,
+    // and the 000E write must never be sent.
+    {
+        struct OldGw : Bus {
+            std::vector<uint8_t> q; bool wrote0E = false;
+            bool open() override { return true; } void close() override {}
+            bool sendRaw(const std::vector<uint8_t> &p) override { q = p; if (p.size() > 2 && p[0] == 0x2E && p[2] == 0x0E) wrote0E = true; return true; }
+            bool recvRaw(std::vector<uint8_t> &out, unsigned) override {
+                if (q.empty() || rxId != 0x77A) return false;
+                std::vector<uint8_t> p = q; q.clear();
+                if (p[0] == 0x10 && p.size() > 1) { out = {0x50, p[1], 0x00, 0x32, 0x01, 0xF4}; return true; }
+                if (p[0] == 0x22 && p.size() == 3 && p[1] == 0x00 && p[2] == 0x0D) {
+                    out = {0x62, 0x00, 0x0D, 0x0B, 0x00}; for (char c : std::string("0001A6F06G7PP915105  ")) out.push_back((uint8_t)c); return true; }
+                out = {0x7F, p[0], 0x31}; return true;                  // everything else: request out of range
+            }
+        } gw;
+        const pk::Job *bj = en.findJob("battery_registration");
+        CHECK(bj && bj->steps.size() == 1 && bj->steps[0].alts.size() == 1);
+        if (bj && !bj->steps.empty() && !bj->steps[0].alts.empty()) {
+            pk::Job use = en.resolveJob(&gw, *bj);
+            CHECK(use.steps[0].svc == bj->steps[0].alts[0].svc);             // switched to the older record
+            CHECK(en.resolveJob(nullptr, *bj).steps[0].svc == bj->steps[0].svc);   // no bus: unchanged
+            // running the original (000E) step anyway: it must stop before writing
+            std::string o; auto keep = en.onOut; en.onOut = [&](const std::string &s) { o += s + "\n"; };
+            std::vector<pk::Inputs> in(1); in[0].add(105); in[0].add(1); in[0].add(0, "X"); in[0].add(0, "Y");
+            CHECK(!en.runJob(gw, *bj, in));
+            CHECK(!gw.wrote0E && has(o, "[NOT WRITTEN]"));
+            en.onOut = keep;
+            printf("battery job: older Gateway record chosen, 000E never written\n");
+        }
+    }
+
     printf(fails ? "%d FAILURE(S)\n" : "ALL ENGINE TESTS PASSED\n", fails);
     return fails ? 1 : 0;
 }

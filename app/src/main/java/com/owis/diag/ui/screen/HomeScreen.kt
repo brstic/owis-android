@@ -182,6 +182,7 @@ private fun QuickTile(icon: ImageVector, title: String, text: String, modifier: 
 @Composable
 fun ScanPill(s: UnitScan?) = when {
     s == null || !s.present -> Pill("Not found", Status.muted, Status.mutedBg)
+    s.faults.isEmpty() && s.note.isNotBlank() -> Pill("Not read", Status.warn, Status.warnBg)
     s.faults.isEmpty() -> Pill("OK", Status.good, Status.goodBg, Icons.Rounded.Check)
     else -> {
         val (fg, bg) = if (s.faults.any { it.sev >= 2 }) Status.bad to Status.badBg else Status.warn to Status.warnBg

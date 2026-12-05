@@ -112,6 +112,9 @@ private fun BackHandlerStop(ui: UiState, vm: MainViewModel) {
 
 // ---- Problems ----------------------------------------------------------------------------------------------------
 
+private const val confusedHint = "It answered, but with data that does not belong to the question, so its faults could not be read. " +
+    "Switch the ignition off for a minute, then read again."
+
 @Composable
 private fun ProblemsTab(ui: UiState, vm: MainViewModel) {
     var confirmClear by remember { mutableStateOf(false) }
@@ -125,6 +128,9 @@ private fun ProblemsTab(ui: UiState, vm: MainViewModel) {
                     EmptyState(Icons.Rounded.ReportProblem, "Look for problems", "Reads the faults this unit has stored, with their freeze-frame data.") {
                         BigButton("Read problems", Icons.Rounded.Search, vm::readUnit)
                     }
+                }
+                faults.isEmpty() && !ui.unit?.note.isNullOrBlank() -> item {   // read failed: the unit answered nonsense
+                    EmptyState(Icons.Rounded.ReportProblem, "The unit is confused", confusedHint, tint = Status.warn, bg = Status.warnBg)
                 }
                 faults.isEmpty() -> item {
                     EmptyState(Icons.Rounded.CheckCircle, "No problems", "This unit has nothing stored. All good.", tint = Status.good, bg = Status.goodBg)
@@ -456,7 +462,8 @@ private fun ValueView(r: com.owis.diag.data.ReadResult?, placeholder: String) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     when {
         r == null -> Text(placeholder, style = MaterialTheme.typography.titleSmall, color = muted)
-        !r.ok || r.values.size <= 1 -> Text(if (!r.ok) "The unit did not give this value" else Names.choice(r.display()), style = MaterialTheme.typography.titleSmall,
+        !r.ok || r.values.size <= 1 -> Text(if (r.odd) "The unit answered nonsense - switch the ignition off and on"
+            else if (!r.ok) "The unit did not give this value" else Names.choice(r.display()), style = MaterialTheme.typography.titleSmall,
             color = if (r.ok) MaterialTheme.colorScheme.onSurface else muted)
         else -> Column(Modifier.padding(top = 2.dp)) {
             r.values.forEach { v ->

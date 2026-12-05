@@ -74,7 +74,7 @@ inline int matchPack(const std::vector<PackInfo> &packs, const std::string &type
 // ---------------------------------------------------------------- results
 struct ModResult { bool present = false; int proto = 0; std::vector<Dtc> dtcs; std::string ident; };
 struct FaultRow { Dtc d; std::string text, env; };
-struct ScanRow { int mod = -1; uint32_t req = 0; bool present = false; int proto = 0; std::string name, ident; std::vector<FaultRow> faults; };
+struct ScanRow { int mod = -1; uint32_t req = 0; bool present = false; int proto = 0; std::string name, ident, note; std::vector<FaultRow> faults; };
 
 // One line in a module's function list: a routine groups start / stop / result, an actuator test groups
 // the adjustment and "return control".
@@ -261,10 +261,13 @@ public:
     bool scanOne(Bus &b, int mi, bool withIdent, ScanRow &row, ModResult *res = nullptr) {
         const pk::Module &m = pack.mods[mi]; ModResult mr;
         row = ScanRow(); row.mod = mi; row.name = modName(m); row.req = m.ids.empty() ? 0 : (uint32_t)m.ids[0].first;
+        unsigned odd0 = b.odd;
         for (auto &pp : m.ids) {
             if (stop) break;
             if (!link(b, m, pp)) return false;
-            if (readFaults(b, m.proto, mr) || mr.present) {
+            bool got = readFaults(b, m.proto, mr);
+            if (!got && b.odd > odd0) row.note = confusedText(b);      // only when the read itself failed: a late
+            if (got || mr.present) {                                      // stray answer after a good read is harmless
                 if (withIdent) { if (mr.proto == PROTO_KWP) identKwp(b, mr.ident); else identUds(b, mr.ident); }
                 row.req = (uint32_t)pp.first; row.present = true; row.proto = mr.proto; row.ident = mr.ident;
                 int n = 0; bool snapOk = true;                  // a unit that refuses 19 04 once is not asked again
@@ -285,6 +288,12 @@ public:
         if (res) *res = mr;
         return false;
     }
+    static std::string confusedText(const Bus &b) {
+        std::string h; for (size_t i = 0; i < b.lastOdd.size() && i < 8; i++) { char x[4]; snprintf(x, sizeof x, "%s%02X", i ? " " : "", b.lastOdd[i]); h += x; }
+        if (b.lastOdd.size() > 8) h += " ...";
+        return "the unit answered with data that does not match the question (" + h + "). The unit itself is confused - "
+               "switch the ignition off for a minute, then read it again.";
+    }
     std::string rowHeader(const ScanRow &r) const {
         char hdr[64]; int lk = r.mod >= 0 && r.mod < (int)pack.mods.size() ? pack.mods[r.mod].link : 0;
         snprintf(hdr, sizeof hdr, lk == 1 ? "[K-line %02X] " : lk == 2 ? "[TP2.0 %02X] " : r.req > 0x7FF ? "[%08X] " : "[%03X] ", (unsigned)r.req);
@@ -296,6 +305,7 @@ public:
         bool unconf = r.mod >= 0 && r.mod < (int)pack.mods.size() && !pack.mods[r.mod].addrConfirmed;
         if (!r.present) { p(rowHeader(r) + " -- no answer (not fitted or asleep)" + (unconf ? " [address not yet confirmed on a car]" : "")); return; }
         p(rowHeader(r) + (r.proto == PROTO_UDS ? " UDS  " : " KWP  ") + std::to_string(r.faults.size()) + " fault(s)");
+        if (!r.note.empty()) p("    ! " + r.note);
         if (!r.ident.empty()) p("        " + r.ident);
         for (auto &f : r.faults) {
             p("    * " + dtcName(f.d) + "  " + f.text + "   [" + statusText(f.d) + "]");
@@ -700,6 +710,36 @@ public:
         return -1;
     }
 
+    // True when the unit does not have the record a write function writes: it refuses even to read it as
+    // "request out of range", in the default and the extended session. Unknown (no read twin) = false.
+    bool recordMissing(Bus &b, const pk::Module &m, int writeSvc, int proto) {
+        int rb = readbackOf(m, writeSvc); if (rb < 0) return false;
+        std::vector<pk::Value> vals;
+        if (runService(b, m, rb, proto, {}, vals, true) || b.lastNrc != 0x31) return false;
+        if (proto == PROTO_KWP) return true;
+        std::vector<uint8_t> r; b.xfer({0x10, 0x03}, r, 800);         // some records exist only in the extended session
+        return !runService(b, m, rb, proto, {}, vals, true) && b.lastNrc == 0x31;
+    }
+    // A job step with alternatives (the same record in another unit version): use the one the fitted unit has,
+    // so the values asked for match what will be written. Without a bus the job is returned as it is.
+    pk::Job resolveJob(Bus *b, const pk::Job &j) {
+        pk::Job r = j;
+        if (!b) return r;
+        for (auto &st : r.steps) {
+            if (st.alts.empty() || stop) continue;
+            const pk::Module &m = pack.mods[st.mod]; int proto = m.proto;
+            if (!connectModule(*b, m, proto) || !recordMissing(*b, m, st.svc, proto)) continue;
+            for (auto &a : st.alts) {
+                if (a.mod != st.mod) continue;
+                if (!recordMissing(*b, m, a.svc, proto)) {
+                    log("[job] " + modName(m) + " does not have the record of the first variant; using the variant this unit version has.");
+                    std::vector<pk::JobStep> keep = st.alts; st = a; st.alts = keep; break;
+                }
+            }
+        }
+        return r;
+    }
+
     // Run one function end to end (the module must be connected). guided = part of a job: a routine is
     // followed until its status says it is over, without waiting for STOP.
     bool runEntry(Bus &b, const pk::Module &m, const Entry &e, int proto, const pk::Inputs &inputs, bool guided = false) {
@@ -708,6 +748,11 @@ public:
         if (e.cat == 'W') {                                         // show the current value first
             int rb = readbackOf(m, e.main);
             if (rb >= 0) { out("Current value:"); if (runService(b, m, rb, proto, {}, vals, true)) printValues(vals); }
+            if (rb >= 0 && b.lastNrc == 0x31 && recordMissing(b, m, e.main, proto)) {
+                out("[NOT WRITTEN] this unit version does not have this record: it refuses even to read it (request out of range). "
+                    "Nothing was written. Look for another variant of this function for this unit.");
+                return false;
+            }
         }
         if (!runService(b, m, e.main, proto, inputs, vals)) return false;
         printValues(vals);
@@ -840,6 +885,13 @@ public:
             if (!connectModule(b, m, proto)) { out("[JOB FAILED] " + modName(m) + " does not answer (ignition on? fitted?)"); return false; }
             pk::Inputs in = stepInputs(st, n - 1 < (int)inputs.size() ? inputs[n - 1] : pk::Inputs());
             if (!runEntry(b, m, *e, proto, in, true)) {
+                bool said = false;                                      // the unit may have another variant of this step
+                for (auto &a : st.alts) for (auto &x : es)
+                    if (!said && x.main == a.svc && a.mod == st.mod && !recordMissing(b, m, a.svc, proto)) {
+                        out("This unit version has another variant of this step: \"" + x.name + "\". Run the job again from a tool "
+                            "that picks the variant first (the phone app and owis-cli do), or set it in the unit's coding.");
+                        said = true;
+                    }
                 out("[JOB FAILED] step " + std::to_string(n) + " did not complete. Nothing further was done. Fix the cause shown above and run the job again.");
                 return false;
             }

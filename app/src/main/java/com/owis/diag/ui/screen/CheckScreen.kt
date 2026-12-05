@@ -20,15 +20,15 @@ import com.owis.diag.ui.theme.Status
 fun CheckScreen(ui: UiState, vm: MainViewModel, onBack: () -> Unit, onUnit: (Int) -> Unit, onShareReport: () -> Unit) {
     var confirmClear by remember { mutableStateOf(false) }
     val found = ui.scan.values.toList()
-    val bad = found.filter { it.faults.isNotEmpty() }.sortedByDescending { u -> u.faults.count { it.sev >= 2 } * 100 + u.faults.size }
-    val ok = found.filter { it.faults.isEmpty() }
+    val bad = found.filter { it.faults.isNotEmpty() || it.note.isNotBlank() }.sortedByDescending { u -> u.faults.count { it.sev >= 2 } * 100 + u.faults.size }
+    val ok = found.filter { it.faults.isEmpty() && it.note.isBlank() }
     val problems = found.sumOf { it.faults.size }
     Column(Modifier.fillMaxSize()) {
         TopBar("Check", if (ui.scanAt > 0) "${found.size} units answered · ${ago(ui.scanAt)}" else null, onBack) {
             IconButton(onClick = onShareReport, enabled = ui.reportHtml.isNotEmpty()) { Icon(Icons.Rounded.IosShare, "Share report") }
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (ui.busy && ui.status.startsWith("Checking") || ui.status.startsWith("Clearing")) item { Loading(ui.status) }
+            if (ui.busy && (ui.status.startsWith("Checking") || ui.status.startsWith("Clearing"))) item { Loading(ui.status) }
             else if (ui.scanAt == 0L) item {
                 EmptyState(Icons.Rounded.HealthAndSafety, "Check the whole car", "Reads every control unit and its stored faults.") {
                     BigButton("Check car", Icons.Rounded.HealthAndSafety, vm::check, enabled = ui.link != Link.None)
@@ -59,7 +59,7 @@ fun CheckScreen(ui: UiState, vm: MainViewModel, onBack: () -> Unit, onUnit: (Int
                         Panel(padding = 0.dp) {
                             Spacer(Modifier.height(6.dp))
                             bad.forEach { u -> val s = Names.system(u.name)
-                                ListRow(s.icon, s.name, u.faults.firstOrNull()?.let { Names.faultText(it) } ?: s.hint, onClick = { onUnit(u.mod) }, trailing = { ScanPill(u) }) }
+                                ListRow(s.icon, s.name, u.faults.firstOrNull()?.let { Names.faultText(it) } ?: if (u.note.isNotBlank()) "Could not be read: the unit answers nonsense" else s.hint, onClick = { onUnit(u.mod) }, trailing = { ScanPill(u) }) }
                             Spacer(Modifier.height(6.dp))
                         }
                     }
