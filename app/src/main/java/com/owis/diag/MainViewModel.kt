@@ -31,6 +31,7 @@ data class AdapterPrefs(val kind: AdapterKind = AdapterKind.OpenPort, val btAddr
                         val btLe: Boolean = false)
 
 data class UiState(
+    val noCar: Boolean = false,                        // adapter answers but sees no vehicle bus
     val dataReady: Boolean = false,
     val keyCount: Int = 0,
     val packs: List<PackInfo> = emptyList(),
@@ -123,8 +124,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(dataReady = packs.isNotEmpty(), packs = packs, keyCount = Native.nativeKeyCount()) }
     }
 
+    private val earlyLog = mutableListOf<String>()        // lines before the session file exists (adapter bring-up)
     private fun appendLog(line: String) {
-        logFile?.let { f -> runCatching { synchronized(f) { f.appendText(line + "\n") } } }
+        val f = logFile
+        if (f != null) runCatching { synchronized(f) { f.appendText(line + "\n") } } else synchronized(earlyLog) { earlyLog += line; if (earlyLog.size > 200) earlyLog.removeAt(0) }
         _ui.update { val refused = it.liveOn && it.live.isEmpty() && (line.startsWith("[REFUSED]") || line.startsWith("[NO ANSWER]") || line.contains("no answer"))
             it.copy(log = (it.log + line).takeLast(500), liveRefused = it.liveRefused + if (refused) 1 else 0) }
     }
@@ -197,14 +200,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun afterConnect(name: String, kind: String) {
         startSession(kind)
         _ui.update { it.copy(link = Link.Adapter, adapterName = name, status = "Reading the VIN…", scan = emptyMap(), scanAt = 0) }
+        detectCar()
+    }
+
+    /** Runs on the worker: read the VIN and load the car's data. */
+    private fun detectCar() {
+        _ui.update { it.copy(status = "Reading the VIN…", noCar = false) }
         val v = Parse.vehicle(Native.nativeDetect())
-        if (v != null) { _ui.update { it.copy(vehicle = v, status = v.title) }; loadVehicle() }
-        else _ui.update { it.copy(status = "Connected — choose your vehicle") }
+        if (v != null) { _ui.update { it.copy(vehicle = v, status = v.title, noCar = false) }; loadVehicle() }
+        else if (Native.nativeNoBus()) _ui.update { it.copy(noCar = true, status = "Adapter OK — no car on the diagnostic socket") }
+        else _ui.update { it.copy(noCar = false, status = "Connected — choose your vehicle") }
+    }
+
+    /** The adapter is connected but no car was found (e.g. it was not plugged in yet): try again. */
+    fun readCarAgain() {
+        if (_ui.value.busy || _ui.value.link == Link.None) return
+        _ui.update { it.copy(busy = true) }
+        viewModelScope.launch(worker) { runCatching { detectCar() }.onFailure { appendLog("[app] ${it.message}") }; _ui.update { it.copy(busy = false) } }
     }
 
     private fun startSession(kind: String) {
         val ts = stamp()
-        logFile = File(reportsDir(), "OWIS_log_$ts.txt").also { runCatching { it.writeText("OWIS session $ts ($kind)\n") } }
+        val early = synchronized(earlyLog) { earlyLog.joinToString("") { it + "\n" }.also { earlyLog.clear() } }
+        logFile = File(reportsDir(), "OWIS_log_$ts.txt").also { runCatching { it.writeText("OWIS session $ts ($kind)\n" + early) } }
         val rec = Native.nativeStartRecord(File(reportsDir(), "OWIS_trace_$ts.ptrace").absolutePath)
         _ui.update { it.copy(recording = rec) }
     }
@@ -242,7 +260,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(worker) {
             Native.nativeDisconnect(); usb.close(); logFile = null
             elmLink?.close(); elmLink = null; Native.nativeSetLink(null)
-            _ui.update { it.copy(link = Link.None, recording = false, liveOn = false, status = "", adapterName = "") }
+            _ui.update { it.copy(link = Link.None, recording = false, liveOn = false, status = "", adapterName = "", noCar = false) }
         }
     }
 

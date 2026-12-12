@@ -135,6 +135,11 @@ int main(int argc, char **argv) {
     if (job) { outText.clear(); CHECK(Engine::askCount(job->steps[0]) == 3);
         CHECK(en.runJob(bus, *job, {{1, 1, 0}})); CHECK(has(outText, "> 31 01 04 50 03 ")); }
 
+    // A routine status "not running" right after the start is not reported as success
+    CHECK(Engine::textState("Function not running in active DiagnosticSession") == 4);
+    CHECK(Engine::textState("Function not active or ended correctly") == 2);
+    CHECK(Engine::textState("Routine running") == 1);
+
     // PDK teach-in (KWP2000 31 20 / 33 20): followed to "finished"; on failure the unmet conditions are listed
     if (const pk::Job *ti = en.findJob("pdk_teach_in_shift_rods")) {
         outText.clear(); CHECK(en.runJob(bus, *ti, {})); printf("%s", outText.c_str());

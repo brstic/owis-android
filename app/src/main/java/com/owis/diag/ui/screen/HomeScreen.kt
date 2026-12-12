@@ -28,6 +28,7 @@ fun HomeScreen(
     ui: UiState,
     onConnection: () -> Unit, onCheck: () -> Unit, onOpenCheck: () -> Unit,
     onUnit: (Int, UnitTab?) -> Unit, onService: () -> Unit, onPickVehicle: () -> Unit, onMore: () -> Unit, onImport: () -> Unit,
+    onReadCar: () -> Unit = {},
 ) {
     val v = ui.vehicle
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
@@ -53,10 +54,15 @@ fun HomeScreen(
             }
             v == null -> item {
                 Panel {
-                    EmptyState(Icons.Rounded.DirectionsCar, "Which Porsche is it?",
-                        "Connect the adapter and OWIS reads the car from its VIN — or pick the model line.") {
+                    val reading = ui.busy && ui.status.startsWith("Reading")
+                    EmptyState(if (ui.noCar) Icons.Rounded.PowerOff else Icons.Rounded.DirectionsCar,
+                        if (ui.noCar) "The adapter sees no car" else "Which Porsche is it?",
+                        if (ui.noCar) "${ui.adapterName.ifBlank { "The adapter" }} answers, but there is no car on its diagnostic socket. " +
+                            "Plug it into the car, turn the ignition on (engine off), then read the car."
+                        else "Connect the adapter and OWIS reads the car from its VIN — or pick the model line.") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (ui.link == Link.None) BigButton("Connect adapter", Icons.Rounded.Usb, onConnection, enabled = !ui.busy)
+                            else BigButton(if (reading) "Reading the VIN…" else "Read the car", Icons.Rounded.Refresh, onReadCar, enabled = !ui.busy)
                             SoftButton("Choose from the list", Icons.Rounded.Search, onPickVehicle, Modifier.fillMaxWidth())
                         }
                     }

@@ -222,7 +222,7 @@ JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeConnect(JNIEnv *, jcl
         setenv("OP2_J2534_LOG", (g_en.reportDir + "/OWIS_op2_" + ts + ".log").c_str(), 1);
     }
     g_op2.reset(new Op2Bus(pipe));
-    g_op2->onError = [](const std::string &s) { cbLog(s); cbOut(s); };   // also into the run card: it is often the reason a step failed
+    g_op2->onError = [](const std::string &s) { cbOut(s); };   // also into the run card: it is often the reason a step failed
     return g_op2->open() ? JNI_TRUE : JNI_FALSE;
 }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeDisconnect(JNIEnv *, jclass) { dropBuses(); }
@@ -242,7 +242,7 @@ JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeConnectElm(JNIEnv *e, 
     if (!g_link) return toJ(e, "");
     UsbPipe p; p.write = linkWrite; p.read = linkRead;
     g_elm.reset(new ElmBus(p));
-    g_elm->onError = [](const std::string &s) { cbLog(s); cbOut(s); };
+    g_elm->onError = [](const std::string &s) { cbOut(s); };   // out also goes into the session log
     g_elm->trace = [](const std::string &s) { cbLog(s); };       // AT exchanges of the bring-up into the session log
     if (!g_elm->open()) { g_elm.reset(); return toJ(e, ""); }
     g_elm->trace = nullptr;                                       // afterwards only errors, so the log stays readable
@@ -255,6 +255,8 @@ JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeUseSimulator(JNIEnv *
     cbLog("Demo mode: a simulated car answers. Nothing is sent to a real vehicle.");
     return JNI_TRUE;
 }
+// True when the last VIN search found that the adapter sees no vehicle bus (powered, but not on a car / ignition off).
+JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeNoBus(JNIEnv *, jclass) { return bus() && bus()->noBus ? JNI_TRUE : JNI_FALSE; }
 JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeIsStn(JNIEnv *, jclass) { return g_elm && g_elm->isStn() ? JNI_TRUE : JNI_FALSE; }
 
 JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeLoadPack(JNIEnv *e, jclass, jstring path) {

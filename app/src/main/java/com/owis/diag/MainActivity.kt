@@ -227,7 +227,7 @@ class MainActivity : ComponentActivity() {
                                 onConnection = { if (hasBtPermission()) refreshPaired(); showConnect = true },
                                 onCheck = { vm.check(); push(Route.Check) }, onOpenCheck = { push(Route.Check) },
                                 onUnit = openUnit, onService = { push(Route.Service) }, onPickVehicle = { push(Route.Vehicles) },
-                                onMore = { showMore = true }, onImport = { importer.launch(null) })
+                                onMore = { showMore = true }, onImport = { importer.launch(null) }, onReadCar = { vm.readCarAgain() })
                             Route.Check -> CheckScreen(ui, vm, onBack = pop, onUnit = { openUnit(it, null) }, onShareReport = { shareReport(ui.reportHtml) })
                             is Route.Unit -> UnitScreen(ui, vm, r.tab, onBack = pop, onConnect = { showConnect = true }, onShareCsv = ::shareCsv)
                             Route.Service -> ServiceScreen(ui, vm, onBack = pop, onConnect = { showConnect = true })

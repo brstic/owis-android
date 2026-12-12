@@ -42,6 +42,8 @@ public:
     // Answers that belong to no question we asked (e.g. a unit that replies "7F 3F 11" to everything after it
     // got confused). Counted, so a read can say "the unit answers nonsense" instead of "not offered".
     unsigned odd = 0; std::vector<uint8_t> lastOdd;
+    // The adapter itself says there is no vehicle bus (ELM327 "CAN ERROR": plugged into nothing, or only powered).
+    bool noBus = false;
 
     virtual ~Bus() {}
     virtual bool open() = 0;

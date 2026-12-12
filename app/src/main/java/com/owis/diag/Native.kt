@@ -15,6 +15,7 @@ object Native {
     external fun nativeSetLink(link: UsbLink?)
     /** Talk to an ELM327 over the link; its version text, or "" when nothing answered. */
     external fun nativeConnectElm(): String
+    external fun nativeNoBus(): Boolean
     external fun nativeIsStn(): Boolean
     /** Demo mode: a simulated car answers. */
     external fun nativeUseSimulator(): Boolean

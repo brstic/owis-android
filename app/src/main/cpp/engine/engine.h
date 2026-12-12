@@ -450,6 +450,7 @@ public:
             if (stop) break;
             if (!b.target(p.tx, p.rx, LINK_CAN)) continue;
             if (b.xfer({0x22, 0xF1, 0x90}, r, 500) && r.size() >= 20) { std::string v = vinFromBytes(r.data() + 3, r.size() - 3); if (!v.empty()) return v; }
+            if (b.noBus) break;                                                    // no car on the socket: asking more is pointless
             if (!b.gotAnswer) continue;                                              // nobody at this address
             if (b.xfer({0x1A, 0x90}, r, 500) && r.size() >= 19) { std::string v = vinFromBytes(r.data() + 2, r.size() - 2); if (!v.empty()) return v; }
             if (p.tx == 0x7E0 && b.xfer({0x09, 0x02}, r, 500) && r.size() >= 19) { std::string v = vinFromBytes(r.data() + 2, r.size() - 2); if (!v.empty()) return v; }
@@ -463,7 +464,7 @@ public:
                                                          {0x712, 0x77C}, {0x70B, 0x775}, {0x746, 0x7B0}, {0x70F, 0x779}, {0x755, 0x7BF}, {0x7E0, 0x7E8}};
         std::map<std::string, int> votes; std::vector<uint8_t> r;
         for (auto &p : P) {
-            if (stop) break;
+            if (stop || b.noBus) break;
             if (!b.target(p.tx, p.rx, LINK_CAN)) continue;
             std::string pn;
             if (b.xfer({0x22, 0xF1, 0x87}, r, 500) && r.size() > 3) pn = printable(r.data() + 3, r.size() - 3);
@@ -479,7 +480,9 @@ public:
     }
     // Which pack fits the connected car? Returns an index into 'packs' or -1; 'how' says what decided it.
     int detectVehicle(Bus &b, const std::vector<PackInfo> &packs, std::string &how) {
+        b.noBus = false;
         vin = readVin(b);
+        if (vin.empty() && b.noBus) { how = "no car: the adapter sees no diagnostic bus (CAN ERROR) - is it plugged into the car with the ignition on?"; return -1; }
         if (!vin.empty()) {
             std::string type = vinModelType(vin);
             int k = matchPack(packs, type);
@@ -664,7 +667,8 @@ public:
         return true;
     }
 
-    // What a routine status says: 1 still running, 2 finished, 3 failed / aborted, 0 cannot tell.
+    // What a routine status says: 1 still running, 2 finished, 3 failed / aborted, 4 idle (not running - after a
+    // start that means it ended, or never started), 0 cannot tell.
     // The first value that says something decides (the routine's own status comes first in the response);
     // condition flags and step bits further down are not read as the status.
     static int textState(const std::string &raw) {
@@ -676,7 +680,7 @@ public:
                        "nicht durchf", "not possible", "not feasible", "cannot be carried"})) return 3;
         if (hasAny(t, {"abgelaufen", "beendet", "finished", "completed", "complete", "abgeschlossen", "erfolgreich", "successful", "done",
                        "fertig", "i.o", "correctly", "expired", "ended", "terminated"})) return 2;
-        if (hasAny(t, {"not active", "nicht aktiv", "inactive", "inaktiv", "not running"})) return 2;
+        if (hasAny(t, {"not active", "nicht aktiv", "inactive", "inaktiv", "not running", "l\xC3\xA4uft nicht", "laeuft nicht"})) return 4;
         if (hasAny(t, {"active", "aktiv", "running", "l\xC3\xA4uft", "laeuft", "in progress", "busy", "in arbeit", "gestartet", "started",
                        "akzeptiert", "accepted", "pending", "wartet", "waiting"})) return 1;
         return 0;
@@ -760,7 +764,7 @@ public:
         if (e.cat == 'R' && e.result >= 0 && e.result != e.main) {   // follow the routine
             out(guided ? "Routine started - following the status..." : "Routine started. Status follows every second - press STOP to end the routine.");
             std::string last; uint32_t t0 = nowMs(), tp = t0, tchg = t0; int state = 0, sameState = 0;
-            std::vector<pk::Value> lastVals;
+            std::vector<pk::Value> lastVals; bool sawRunning = false;
             uint32_t limit = autoMode ? 5000u : guided ? 180000u : 600000u;
             bool natural = false;
             while (!stop && nowMs() - t0 < limit) {
@@ -776,8 +780,9 @@ public:
                     }
                     if (t != last) { char ts[16]; snprintf(ts, sizeof ts, "[%3us] ", (unsigned)((nowMs() - t0) / 1000)); out(ts + t); last = t; tchg = nowMs(); }
                     int st = routineState(rv);
+                    if (st == 1) sawRunning = true;
                     sameState = st == state ? sameState + 1 : 1; state = st;
-                    if ((state == 2 || state == 3) && sameState >= 2) { natural = true; break; }
+                    if ((state == 2 || state == 3 || state == 4) && sameState >= 2) { natural = true; break; }
                     if (guided && state == 0 && (quick || nowMs() - tchg > 8000) && sameState >= 3) { natural = true; break; }
                 }
                 if (nowMs() - tp > 2000) { testerPresent(b, proto); tp = nowMs(); }
@@ -787,7 +792,11 @@ public:
                 std::string u = unmetConditions(lastVals);
                 if (!u.empty()) out("  Conditions not met:" + u);
             }
-            else if (natural) out(state == 2 ? "[OK] routine finished" : "[DONE] status no longer changes: " + last);
+            else if (natural && (state == 2 || (state == 4 && sawRunning))) out("[OK] routine finished");
+            else if (natural && state == 4)
+                out("[NOT CONFIRMED] the unit never reported the routine as running - it either ended at once or did not start "
+                    "(conditions, position already reached). Check the result on the car: " + last);
+            else if (natural) out("[DONE] status no longer changes: " + last);
             else if (!stop && !autoMode) { out("[TIMEOUT] the routine did not report an end"); ok = false; }
             if (!natural && e.stop >= 0) { out("Stopping routine..."); runService(b, m, e.stop, proto, {}, vals, true); }
         } else if (e.cat == 'A') {                                  // hold the actuator until STOP

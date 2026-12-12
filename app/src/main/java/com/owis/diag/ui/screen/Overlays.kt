@@ -39,7 +39,10 @@ data class PairedDevice(val name: String, val address: String, val ble: Boolean 
 fun ConnectSheet(ui: UiState, paired: List<PairedDevice>, nearby: List<PairedDevice>, scanning: Boolean,
                  onDismiss: () -> Unit, onAdapter: (AdapterPrefs) -> Unit, onConnect: () -> Unit, onDemo: () -> Unit,
                  onDisconnect: () -> Unit, onScan: () -> Unit, onBluetoothSettings: () -> Unit, onWifiSettings: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
+    // always fully open: the device list and the Connect button are below the fold, and a half-open sheet
+    // fell back to half height whenever the list changed (search, permission dialog)
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
             if (ui.link == Link.None) {
                 val a = ui.adapter
@@ -88,7 +91,15 @@ fun ConnectSheet(ui: UiState, paired: List<PairedDevice>, nearby: List<PairedDev
                             else TextButton(onClick = onScan) { Icon(Icons.Rounded.BluetoothSearching, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Search") }
                         }
                         val known = paired.map { it.address }.toSet()
-                        val all = paired + nearby.filter { it.address !in known }
+                        val found = paired + nearby.filter { it.address !in known }
+                        // the adapter used last time stays on the list (a BLE adapter is never "paired", so it would vanish)
+                        val last = if (a.btAddress.isNotBlank() && found.none { it.address == a.btAddress })
+                            listOf(PairedDevice(a.btName, a.btAddress, ble = a.btLe, obd = true, paired = false)) else emptyList()
+                        val withLast = last + found
+                        // phones, watches, beacons ... without a name are noise: shown only on request
+                        var showAll by remember { mutableStateOf(false) }
+                        val useful = withLast.filter { it.name.isNotBlank() || it.obd || it.address == a.btAddress }
+                        val all = if (showAll) withLast else useful
                         if (all.isEmpty()) Text(if (scanning) "Looking for adapters nearby…" else "Tap Search with the adapter plugged in and the ignition on.",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         all.forEach { d ->
@@ -101,13 +112,16 @@ fun ConnectSheet(ui: UiState, paired: List<PairedDevice>, nearby: List<PairedDev
                                 Spacer(Modifier.width(6.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(d.name.ifBlank { "Unnamed device" }, style = MaterialTheme.typography.titleSmall)
-                                    Text(listOfNotNull(if (d.obd) "OBD adapter" else null, if (d.paired) "paired" else null,
+                                    Text(listOfNotNull(if (d in last) "used last time" else if (d.obd) "OBD adapter" else null, if (d.paired) "paired" else null,
                                         d.rssi?.let { r -> when { r >= -65 -> "very close"; r >= -80 -> "nearby"; else -> "far" } },
                                         if (d.ble) "Bluetooth LE" else null, d.address).joinToString(" · "),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
+                        val hidden = withLast.size - useful.size
+                        if (hidden > 0 && !showAll) TextButton(onClick = { showAll = true }) {
+                            Icon(Icons.Rounded.ExpandMore, null); Spacer(Modifier.width(8.dp)); Text("Show $hidden unnamed device" + if (hidden == 1) "" else "s") }
                         TextButton(onClick = onBluetoothSettings) { Icon(Icons.Rounded.SettingsBluetooth, null); Spacer(Modifier.width(8.dp)); Text("Bluetooth settings") }
                     }
                     AdapterKind.ElmWifi -> {

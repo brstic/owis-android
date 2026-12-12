@@ -30,7 +30,7 @@ class ElmBus : public Bus {
     int proto = -1;                                         // current ATSP protocol
     bool stn = false;                                       // OBDLink / STN chip: STPX for long requests
     bool hasFc = true, hasCra = true;                       // flow-control header / receive filter supported
-    bool cutWarned = false, tpWarned = false;                                 // "a long answer was cut short" said once per connection
+    bool cutWarned = false, tpWarned = false, busWarned = false;                                 // "a long answer was cut short" said once per connection
     std::string hdr;                                        // current CAN header as hex (for STPX)
     uint32_t curTx = 0xFFFFFFFF, curRx = 0xFFFFFFFF; int curKind = -1;
 
@@ -85,7 +85,7 @@ public:
         std::string s = up(cmd("STI", 1000));               // OBDLink / STN answers with its firmware
         stn = s.find("STN") != std::string::npos || s.find("OBDLINK") != std::string::npos;
         if (stn) version += " (" + flatTrim(s) + ")";
-        proto = -1; curTx = curRx = 0xFFFFFFFF; curKind = -1; hasFc = hasCra = true; cutWarned = false;
+        proto = -1; curTx = curRx = 0xFFFFFFFF; curKind = -1; hasFc = hasCra = true; cutWarned = busWarned = false;
         return true;
     }
     void close() override { cmd("ATPC", 500); }
@@ -183,6 +183,10 @@ public:
                 if (l.rfind("BUSINIT", 0) == 0 && l.find("ERROR") != std::string::npos) error("[K-line] bus init failed");
                 continue;
             }
+            if (l.find("CANERROR") != std::string::npos || l.find("UNABLETOCONNECT") != std::string::npos) {
+                if (!busWarned) error("[ELM] " + l + " - the adapter sees no vehicle bus (not plugged into a car, or the ignition is off)");
+                noBus = busWarned = true; continue;
+            }
             if (l == "?" || l.find("ERROR") != std::string::npos || l == "STOPPED" || l.find("UNABLE") != std::string::npos ||
                 l.find("BUFFER") != std::string::npos) { error("[ELM] " + l); continue; }
             if (l.size() == 3 && isHex(l)) { want = (int)strtol(l.c_str(), nullptr, 16); multi.clear(); continue; }
@@ -192,7 +196,7 @@ public:
                 if ((int)multi.size() >= want) { multi.resize(want); q.push_back(multi); want = -1; multi.clear(); }
                 continue;
             }
-            if (isHex(l) && l.size() % 2 == 0) q.push_back(bytes(l));
+            if (isHex(l) && l.size() % 2 == 0) { q.push_back(bytes(l)); noBus = false; }
         }
         if (want >= 0) {                                    // cut short: never pass part of an answer on as the whole
             q.clear();
