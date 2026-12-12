@@ -24,10 +24,6 @@
 > **This is the actively maintained OWIS.** The desktop version ([brstic/owis](https://github.com/brstic/owis)) is no
 > longer developed; it stays as the project this app grew out of and holds the shared engine and data-build tools.
 
-> ⚠️ **Development preview.** Tested from the phone on a Panamera 970, over a vLinker and over an OpenPort 2.0:
-> VIN, a full check of the car, clearing faults, value reads and a coding write (battery registration). Live data and
-> most service jobs are not yet confirmed on a car. Try it and report back with the session log (More ▸ Share logs & recordings).
-
 ## Screenshots
 
 <p align="center">
