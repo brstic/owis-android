@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -19,8 +20,8 @@ android {
         applicationId = "com.owis.diag"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.1.0"
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
@@ -32,8 +33,22 @@ android {
         }
     }
 
+    // release signing: keystore.properties (storeFile, storePassword, keyAlias, keyPassword) next to the project,
+    // never committed. Without it the release build is unsigned.
+    val ks = rootProject.file("keystore.properties")
+    val signing = if (ks.isFile) Properties().apply { ks.inputStream().use { load(it) } } else null
+    signingConfigs {
+        if (signing != null) create("release") {
+            storeFile = file(signing.getProperty("storeFile"))
+            storePassword = signing.getProperty("storePassword")
+            keyAlias = signing.getProperty("keyAlias")
+            keyPassword = signing.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
+            if (signing != null) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

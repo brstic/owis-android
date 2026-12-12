@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/brstic/owis-android/releases/latest"><b>⬇ Download the app (APK)</b></a> ·
   <a href="docs/VEHICLE_DATA.md"><b>📖 First time? Build your vehicle data — step by step</b></a>
 </p>
 
@@ -39,7 +40,9 @@ choosing the adapter. A real phone (Moto G60, Android 12) in demo mode: a simula
 
 ## Quick start
 
-1. **Get the app**: build the APK (see [Build](#build)) and install it on an Android 8+ phone.
+1. **Get the app**: download `owis-android-<version>.apk` from the
+   [latest release](https://github.com/brstic/owis-android/releases/latest) on an Android 8+ phone and open it
+   (allow *Install unknown apps* for your browser or file manager when Android asks).
 2. **Build your vehicle data** once on a computer, from your own diagnostic installation, and import it:
    **[step-by-step guide](docs/VEHICLE_DATA.md)** (a double-click on the computer, one tap in the app).
 3. **Connect the adapter** (see [Adapters](#adapters)): tap *Not connected* at the top and pick it.
@@ -154,13 +157,18 @@ Without data, the app explains what to add; without `owis.keys`, everything exce
 
 ## Build
 
-There is no published APK yet: build it yourself. Needs Android Studio (or the command-line tools) with **NDK 27**
-and **CMake 3.22**.
+Ready-made APKs are on the [releases page](https://github.com/brstic/owis-android/releases). To build it yourself you
+need Android Studio (or the command-line tools) with **NDK 27** and **CMake 3.22**.
 
 ```sh
 ./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleRelease      # signed when a keystore.properties (storeFile, storePassword, keyAlias,
+                                    # keyPassword) sits next to settings.gradle.kts; never commit it
 ```
+
+A build signed with a different key can't update an installed one: uninstall first (your `data` folder is removed
+with it, so keep a copy of the packs and `owis.keys`).
 
 The engine headers under `app/src/main/cpp/engine/` are vendored from the desktop repo; refresh them with
 `tools/sync-engine.sh ../porsche-tool`.

@@ -8,3 +8,7 @@ captures/
 .cxx/
 app/release/
 op2-cli
+# release signing - LOCAL ONLY (the key lives outside the repo)
+keystore.properties
+*.jks
+*.keystore
