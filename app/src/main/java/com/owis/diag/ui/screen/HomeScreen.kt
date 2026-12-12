@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.owis.diag.Link
 import com.owis.diag.UiState
 import com.owis.diag.data.UnitScan
@@ -36,7 +37,7 @@ fun HomeScreen(
         item {
             Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("OWIS", style = MaterialTheme.typography.headlineMedium)
+                    com.owis.diag.ui.OwisLogo(size = 28.sp)
                 }
                 ConnectionPill(ui, onConnection)
                 IconButton(onClick = onMore) { Icon(Icons.Rounded.MoreVert, "More") }

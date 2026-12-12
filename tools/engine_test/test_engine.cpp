@@ -147,7 +147,7 @@ int main(int argc, char **argv) {
         bus.car.ecus[0x70F].teachFail = true; outText.clear();
         CHECK(!en.runJob(bus, *ti, {})); printf("%s", outText.c_str());
         CHECK(has(outText, "[FAILED]") && has(outText, "Conditions not met"));
-        CHECK(has(outText, "Stellung P") || has(outText, "lever in P"));                       // German or English pack
+        CHECK(has(outText, "Stellung P") || has(outText, "lever in P") || has(outText, "lever in position P")); // German or English pack
         CHECK(has(outText, "Systemdruck") || has(outText, "System pressure"));
         CHECK(!has(outText, "Synchronpunkt ermittelt\n"));                                       // met conditions are not listed
         bus.car.ecus[0x70F].teachFail = false;

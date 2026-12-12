@@ -6,16 +6,23 @@
 
 <p align="center">
   <b>Open Workshop Information System — Porsche diagnostics on your phone.</b><br>
-  The same engine as desktop <a href="https://github.com/brstic/owis">OWIS</a>, over a Tactrix OpenPort 2.0 and a USB-OTG cable.
+  The same engine as desktop <a href="https://github.com/brstic/owis">OWIS</a>, over a Tactrix OpenPort 2.0 or an ELM327 / vLinker.
+</p>
+
+<p align="center">
+  <a href="docs/VEHICLE_DATA.md"><b>📖 First time? Build your vehicle data — step by step</b></a>
 </p>
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84">
-  <img alt="adapter" src="https://img.shields.io/badge/adapter-OpenPort%202.0-38E8B0">
+  <img alt="adapter" src="https://img.shields.io/badge/adapter-OpenPort%202.0%20·%20ELM327%20·%20vLinker-38E8B0">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-5BC8FF">
 </p>
 
 ---
+
+> **This is the actively maintained OWIS.** The desktop version ([brstic/owis](https://github.com/brstic/owis)) is no
+> longer developed; it stays as the project this app grew out of and holds the shared engine and data-build tools.
 
 > ⚠️ **Development preview.** Tested from the phone on a Panamera 970, over a vLinker and over an OpenPort 2.0:
 > VIN, a full check of the car, clearing faults, value reads and a coding write (battery registration). Live data and
@@ -33,6 +40,15 @@
 
 <p align="center"><sub>Home · check of every control unit · a fault with what was recorded when it happened · live data ·
 choosing the adapter. A real phone (Moto G60, Android 12) in demo mode: a simulated car with a made-up VIN.</sub></p>
+
+## Quick start
+
+1. **Get the app**: build the APK (see [Build](#build)) and install it on an Android 8+ phone.
+2. **Build your vehicle data** once on a computer, from your own diagnostic installation, and import it:
+   **[step-by-step guide](docs/VEHICLE_DATA.md)** (a double-click on the computer, one tap in the app).
+3. **Connect the adapter** (see [Adapters](#adapters)): tap *Not connected* at the top and pick it.
+4. Ignition on: OWIS reads the VIN, picks the car line and you can **check the car**, clear faults, watch live data
+   or run a service job. No adapter yet? Tap *Not connected* ▸ **Demo mode**: everything runs against a simulated car.
 
 ## What it is
 
@@ -60,7 +76,37 @@ What it does:
 - UDS & KWP2000 over ISO-TP (11/29-bit CAN) and VW TP 2.0 for the units behind the gateway, all in user space on
   top of raw CAN frames.
 
-13 Porsche lines, Panamera 970 to Taycan — the same coverage as desktop OWIS.
+## Vehicle lines
+
+13 Porsche lines, **996 to Taycan**, the same coverage as desktop OWIS:
+
+| Line | Models | Line | Models |
+|---|---|---|---|
+| 9x6 | 911 (996) / Boxster (986) 1997-2005 | G1 | Panamera (970) 2010-2016 |
+| 9x7 | 911 (997) / Boxster, Cayman (987) 2005-2012 | G2 | Panamera (971) 2017-2023 |
+| 9x1 | 911 (991) / Boxster, Cayman (981, 718) 2012-2019 | E1 | Cayenne (9PA) 2003-2010 |
+| 992 | 911 (992) 2019- | E2 | Cayenne (92A) 2011-2017 |
+| CS1 | 911 / Cayman Clubsport race cars | E3 | Cayenne (9Y0) 2018- |
+| 918S | 918 Spyder 2013-2015 | Cajun | Macan (95B) 2014- |
+| J1 | Taycan (9J1) 2020- | | |
+
+**English names.** Units, functions, faults and values use the **same English names as the manufacturer's tester**:
+they come from your own installation's English text export, for every line (also from a German installation). The
+few texts it lacks use a built-in translation, so nothing is left in German.
+
+**Online-only coding.** On newer units (992, Taycan, Cayenne 9Y0, Panamera 971) coding writes need the manufacturer's
+server and are not available offline. Reading, faults, live data, tests and service jobs work normally.
+
+## Adapters
+
+| Adapter | Link | Reaches |
+|---|---|---|
+| **Tactrix OpenPort 2.0** | USB-OTG cable | everything on CAN, incl. the units behind the gateway (doors, seats …, VW TP 2.0) |
+| **vLinker** (Vgate), **OBDLink** (STN chip) | USB, Bluetooth (classic or BLE), Wi-Fi | the diagnostic CAN and the K-line; long requests (some service resets, coding) |
+| plain **ELM327** | USB, Bluetooth (classic or BLE), Wi-Fi | the diagnostic CAN and the K-line; requests up to 7 bytes, the app says when one is longer |
+
+If the adapter answers but sees no car (`CAN ERROR`: not plugged in, or ignition off) the app says so and offers
+**Read the car** again. Ignition on, engine off, and a battery charger for long jobs.
 
 ## How it works
 
@@ -69,10 +115,12 @@ What it does:
           │
    MainViewModel ──► Native (JNI)  ──►  libowis.so
           │                               │  engine/*.h  (scan, jobs, coding, ISO-TP, TP 2.0)
-          │                               │  op2_bus.h   (OpenPort 2.0 transport)
-   Op2Usb (CDC-ACM) ◄───── USB bulk ──────┘  reads/writes raw CAN frames
+          │                               │  op2_bus.h   (OpenPort 2.0: raw CAN frames)
+          │                               │  elm_bus.h   (ELM327 / STN: AT commands)
+   Op2Usb  ◄──── USB bulk ────────────────┤
+   ElmLinks ◄─── USB-serial · Bluetooth SPP / BLE · Wi-Fi TCP
           │
-   USB-OTG → Tactrix OpenPort 2.0 → OBD → car
+   adapter → OBD → car
 ```
 
 The engine is unchanged; the Android-specific parts are small and self-contained:
@@ -94,23 +142,28 @@ K-line (996 / 986 / 955) is not available over the OpenPort 2.0 yet; an ELM327 /
 
 ## Vehicle data (and coding keys)
 
-Like desktop OWIS, the app **ships no vehicle data**. Build it once on a PC from your own licensed installation and
-copy it to the phone:
+Like desktop OWIS, the app **ships no vehicle data**. You build it once on a computer from your own licensed
+installation (a double-click and about 15 minutes), copy it to the phone and tap **Import data folder**.
 
-1. On a PC, in the [OWIS](https://github.com/brstic/owis) repo, run `build_data.py` to produce the `data/` folder,
-   and `tools/seedkey` + `build_keyfile.py` to produce `owis.keys` (coding; optional).
-2. Copy the `*.json` packs and `owis.keys` into one folder on the phone.
-3. In the app, **Import data folder** and pick it (or push the files to
-   `Android/data/com.owis.diag/files/data/` directly).
+> ### 📖 [Step-by-step guide: build your vehicle data and `owis.keys`](docs/VEHICLE_DATA.md)
+
+In short:
+
+1. On a computer, download [OWIS](https://github.com/brstic/owis) and double-click **`Get-vehicle-data.bat`**
+   (Windows) or **`get-vehicle-data.command`** (macOS); drag your `Projects-V` folder onto it.
+2. Copy the `*.json` packs (and `owis.keys`, optional) from its `data` folder into one folder on the phone.
+3. In the app, tap **Import data folder** and pick that folder.
 
 Without data, the app explains what to add; without `owis.keys`, everything except coding writes works.
 
 ## Build
 
-Needs Android Studio (or the command-line tools) with **NDK 27** and **CMake 3.22**.
+There is no published APK yet: build it yourself. Needs Android Studio (or the command-line tools) with **NDK 27**
+and **CMake 3.22**.
 
 ```sh
 ./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 The engine headers under `app/src/main/cpp/engine/` are vendored from the desktop repo; refresh them with
@@ -124,7 +177,7 @@ The engine headers under `app/src/main/cpp/engine/` are vendored from the deskto
   and live data, all against the built-in simulated car. Run it yourself:
 
   ```sh
-  tools/run-engine-tests.sh <your data pack>.json      # on a connected device/emulator -> "ALL ENGINE TESTS PASSED"
+  tools/run-engine-tests.sh <your G1>.json   # the simulated car is a Panamera 970, so a G1 pack -> "ALL ENGINE TESTS PASSED"
   ```
 
   The app itself also runs on-device (the screenshots above are a real, replayed session).
@@ -162,14 +215,27 @@ The engine headers under `app/src/main/cpp/engine/` are vendored from the deskto
   - a unit that answers with data belonging to no question (the parking assistant, right after a clear, replied
     `7F 3F 11` to everything) showed as "0 faults". It is now reported as "not read: the unit is confused".
   - the "Clearing…" spinner on the check screen stayed after clearing had finished.
-- **Not yet verified on a car:** live data graphs and the other service jobs. Please report back with a recorded
+- **Bluetooth ELM327, on the bench (2026-12-12):** a BLE ELM327 clone ("OBDII", ELM327 v1.5) powered on 12 V without
+  a car: found in the app's search, connected over BLE, every AT setup command answered, and the missing car was
+  reported as such (`CAN ERROR` → "The adapter sees no car" with **Read the car**), with no request storm.
+- **Not yet verified on a car:** live data graphs, the other service jobs, and classic (SPP) Bluetooth adapters. Please report back with a recorded
   session.
 
-## Hardware
+## Safety and scope
 
-- A **Tactrix OpenPort 2.0** (VID `0403`, PID `CC4B/CC4C/CC4D`) with a **USB-OTG** cable, or
-- a **vLinker** / **OBDLink** / **ELM327** over USB-OTG, Bluetooth or Wi-Fi.
-- Ignition on, engine off, a battery charger recommended.
+- **Confirmations** before anything that moves, bleeds, lifts or writes, with a plain-language note of the hazard.
+- **Coding keys are never guessed.** A key is only sent when the unit's own algorithm is known; a rejected key is never
+  retried (a wrong key costs one of the unit's unlock attempts). Without `owis.keys` everything else still works.
+- **Not offered, on purpose:** odometer changes, immobiliser / key learning / component protection, airbag crash
+  data, high-voltage safety disable, engine calibration and other emissions-relevant changes, flashing.
+- **Privacy:** reports and shared logs can hide the VIN (**More ▸ Hide the VIN in reports**). Nothing leaves the
+  phone unless you share it.
+
+## Reporting a problem
+
+Open an [issue](https://github.com/brstic/owis-android/issues) with the car, the adapter and what you tapped, and
+attach the session (**More ▸ Share logs & recordings**; hide the VIN first). A recorded session can be replayed
+without the car, which is how most bugs get fixed.
 
 ## Credits
 
@@ -177,6 +243,8 @@ The engine headers under `app/src/main/cpp/engine/` are vendored from the deskto
 - OpenPort 2.0 J2534 library: [roffe/libj2534_openport2](https://github.com/roffe/libj2534_openport2) (Apache-2.0),
   vendored under `app/src/main/cpp/op2lib/` with its `LICENSE` and `NOTICE`.
 - USB-serial drivers for ELM327 / vLinker: [mik3y/usb-serial-for-android](https://github.com/mik3y/usb-serial-for-android) (MIT).
+- Logo lettering: [Montserrat](https://github.com/JulietaUla/Montserrat) ExtraBold, SIL Open Font License 1.1
+  (only the letters O, W, I, S are bundled; licence in `app/src/main/assets/licenses/`).
 
 ---
 

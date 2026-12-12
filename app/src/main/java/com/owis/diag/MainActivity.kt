@@ -243,6 +243,8 @@ class MainActivity : ComponentActivity() {
                     if (showMore) MoreSheet(ui, onDismiss = { showMore = false }, onPickVehicle = { push(Route.Vehicles) },
                         onImport = { importer.launch(null) }, onReplay = { replayer.launch(arrayOf("*/*")) }, onLog = { push(Route.Log) },
                         onShareLogs = ::shareLogs, onShareReport = { shareReport(ui.reportHtml) }, onRedact = vm::setRedactVin, version = version)
+                    var intro by remember { mutableStateOf(!vm.launchLogoShown) }
+                    if (intro) com.owis.diag.ui.LaunchLogo { vm.launchLogoShown = true; intro = false }
                 }
             }
         }

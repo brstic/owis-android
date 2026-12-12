@@ -111,6 +111,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- files ---------------------------------------------------------------------------------------------------
+    /** the launch logo is shown once per app start, not again on rotation or theme change */
+    var launchLogoShown = false
+
     private fun dataDir(): File = File(getApplication<Application>().getExternalFilesDir(null), "data").apply { mkdirs() }
     private fun keyFile(): File = File(dataDir(), "owis.keys")
     fun reportsDir(): File = File(getApplication<Application>().getExternalFilesDir(null), "reports").apply { mkdirs() }

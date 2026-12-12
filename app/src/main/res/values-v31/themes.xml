@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OWIS" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F5F6F8</item>
+        <!-- system start screen: the OW icon on the banner's dark background, then the app's own launch logo -->
+        <item name="android:windowSplashScreenBackground">#111418</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#111418</item>
+    </style>
+</resources>
