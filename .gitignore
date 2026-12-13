@@ -12,3 +12,4 @@ op2-cli
 keystore.properties
 *.jks
 *.keystore
+tools/elm-sim/test_elm

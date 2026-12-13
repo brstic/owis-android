@@ -36,6 +36,7 @@ public:
     uint32_t txId = 0, rxId = 0; int kind = LINK_CAN;
     int klInit = 2, kl5Baud = 0, klBaud = 10400;   // K-line: 1 = 5-baud init (address kl5Baud), 2 = fast init
     uint8_t lastNrc = 0; bool gotAnswer = false;
+    bool sendFailed = false;                     // the request never went out (the adapter has already said why)
     bool fast = false;                       // simulated / replayed link: no real-time waiting needed
     std::function<void(char dir, uint32_t id, const std::vector<uint8_t> &)> tap;   // session recorder ('T' / 'R')
     std::function<void(const std::string &)> onError;
@@ -63,8 +64,8 @@ public:
     }
     // Request -> positive response. Handles "response pending" (NRC 0x78); a negative response sets lastNrc.
     bool xfer(const std::vector<uint8_t> &p, std::vector<uint8_t> &out, unsigned tmo = 1500) {
-        lastNrc = 0; gotAnswer = false; out.clear();
-        if (p.empty() || !send(p)) return false;
+        lastNrc = 0; gotAnswer = false; sendFailed = false; out.clear();
+        if (p.empty() || !send(p)) { sendFailed = !p.empty(); return false; }
         uint8_t want = (uint8_t)(p[0] + 0x40);
         uint32_t t0 = nowMs();
         while (nowMs() - t0 < tmo) {

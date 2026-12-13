@@ -657,6 +657,9 @@ public:
             } else { if (!quiet) out("[LOCKED] " + why); b.lastNrc = 0x33; }
         }
         if (!ok) {
+            // quiet bulk reads: "not offered by this unit version" is counted in the read summary, not listed one by one
+            bool notOffered = b.lastNrc == 0x11 || b.lastNrc == 0x12 || b.lastNrc == 0x31;
+            if (b.sendFailed || (quiet && notOffered)) return false;      // the adapter already said why it could not send
             if (b.lastNrc) out("[REFUSED] " + nrcText(b.lastNrc) + (b.lastNrc != 0x33 ? "" : (m.sfd || pack.sfd) && m.sk.empty() ? " - on this vehicle line coding needs the online authentication (SFD)" :
                                                                 " - needs security access (no coding key available for this module)"));
             else out("[NO ANSWER] module did not respond");
@@ -842,7 +845,8 @@ public:
                         t += ind + v.name + (v.text.empty() && v.unit.empty() ? ":" : " = " + v.text + (v.unit.empty() ? "" : " " + v.unit)) + "\r\n";
                     }
                     if (onLive) onLive(e.name, vals);
-                } else t += "  (no answer)\r\n";
+                } else t += (b.lastNrc == 0x11 || b.lastNrc == 0x12 || b.lastNrc == 0x31) ? "  (not offered by this unit version)\r\n"
+                                                                                         : "  (no answer)\r\n";
             }
             setOut(t);
             if (!any) nap(500);

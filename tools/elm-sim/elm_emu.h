@@ -29,6 +29,9 @@ class ElmEmu {
 
 public:
     bool pendingFirst = false;                 // test option: answer "7F xx 78" before the real reply
+    bool pendingLate = false;                  // test option (seen on a BLE "ELM327 v1.5" clone, 2026-12-13): answer only
+                                               // "7F xx 78"; the real reply comes out with the next request's answer
+    std::vector<std::vector<uint8_t>> held;    // pendingLate: the reply still to come
     bool ignoreSpacesOff = false;              // test option: a clone that keeps spaces after ATS0
     bool clone = false;                        // test option: a cheap clone without ATFCSH / ATCRA
     bool stnChip = false;                      // test option: an OBDLink (STN) that knows STI and STPX
@@ -88,6 +91,9 @@ private:
         } else veh.target(kh[1], kh[2], LINK_KLINE);
         std::vector<std::vector<uint8_t>> got; std::vector<uint8_t> r;
         if (veh.send(rq)) while (veh.recv(r, 200)) got.push_back(r);
+        std::vector<std::vector<uint8_t>> late; late.swap(held);
+        if (pendingLate && rq[0] != 0x3E && !got.empty()) { held = got; got = {{0x7F, rq[0], 0x78}}; }
+        got.insert(got.begin(), late.begin(), late.end());
         if (got.empty()) return reply(raw, "NO DATA");
         std::string text;
         if (pendingFirst && rq[0] != 0x3E) text += hexline(std::vector<uint8_t>{0x7F, rq[0], 0x78}.data(), 3) + "\r";

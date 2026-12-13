@@ -160,7 +160,31 @@ public:
             return true;
         }
         parse(cmd(line, 9000));                             // newer adapters wait through "response pending" themselves
+        waitPending(p[0]);
         return true;
+    }
+
+    // "Response pending" (7F sid 78) and no final answer yet: a clone ELM327 stops listening after its short timeout,
+    // and the real answer would arrive during the next request. Keep the adapter listening with harmless Tester
+    // Present requests until the final answer comes (up to 8 s). The request itself is never repeated: a routine
+    // must not start twice. The adapter's flow control still works there, so long answers arrive whole.
+    void waitPending(uint8_t sid) {
+        auto isFinal = [&](const std::vector<uint8_t> &m) {
+            return (!m.empty() && m[0] == (uint8_t)(sid + 0x40)) || (m.size() >= 3 && m[0] == 0x7F && m[1] == sid && m[2] != 0x78); };
+        bool pending = false;
+        for (auto &m : q) { if (isFinal(m)) return; if (m.size() >= 3 && m[0] == 0x7F && m[1] == sid && m[2] == 0x78) pending = true; }
+        if (!pending) return;
+        auto keep = q; uint32_t t0 = nowMs();
+        while (nowMs() - t0 < 8000) {
+            q.clear(); parse(cmd("3E00", 2000));
+            bool done = false;
+            for (auto &m : q) {
+                if (!m.empty() && (m[0] == 0x7E || (m.size() >= 2 && m[0] == 0x7F && m[1] == 0x3E))) continue;   // its own answer
+                keep.push_back(m); if (isFinal(m)) done = true;
+            }
+            if (done || noBus) break;
+        }
+        q = keep;
     }
     bool recvRaw(std::vector<uint8_t> &out, unsigned) override {
         if (q.empty()) return false;
