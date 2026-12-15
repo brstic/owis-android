@@ -207,6 +207,26 @@ int main(int argc, char **argv) {
         printf("car-replay: real env values kept, unset fields -> not recorded\n");
     }
 
+    // ---- a module built from several unit versions (970 DME: two hybrid versions + the V8's Continental unit):
+    //      the fitted version is found by reading identifiers only it has, and the others' functions are hidden
+    //      (on a V8 every hybrid live value was refused, 2026-12-14). Needs a pack that records the versions.
+    {   int di = en.findModule("BV_ECM30TFS");
+        uint32_t all = 0; if (di >= 0) for (auto &s : en.pack.mods[di].svc) all |= s.ver;
+        if (di >= 0 && all == 7) {
+            sim::SimBus vb; CHECK(vb.open());
+            en.selectModule(di); size_t before = en.entries.size();
+            uint32_t fit = en.probeVersions(vb, di);
+            CHECK(fit == 4);                                                    // DME_BDE_Continental only
+            en.selectModule(di); size_t after = en.entries.size();
+            bool other = false;
+            for (auto &e : en.entries) if (e.main >= 0 && en.pack.mods[di].svc[e.main].ver && !(en.pack.mods[di].svc[e.main].ver & 4)) other = true;
+            CHECK(after > 0 && after < before && !other);
+            int proto = -1; CHECK(en.connectModule(vb, en.pack.mods[di], proto) && proto == PROTO_KWP);   // 7F 10 12 -> KWP
+            en.forgetVersions(); en.selectModule(di); CHECK(en.entries.size() == before);
+            printf("unit versions: DME is the Continental version, %zu of %zu functions kept\n", after, before);
+        } else if (has(packPath, "G1")) printf("unit versions: (pack has no version masks, skipped)\n");
+    }
+
     // ---- a unit that answers "7F 3F 11" to every question (Panamera 970 parking assistant right after a clear,
     // 2026-12-05): it must not show as "0 faults / all good" but say that the unit is confused.
     {

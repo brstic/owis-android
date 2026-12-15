@@ -9,7 +9,9 @@
 //                                 the extended session and SecurityAccess 27 03/04); levelling routine 31 xx F105
 //   0x715/0x77F Airbag (UDS)    : no faults
 //   0x753/0x7BD Selector (KWP)  : refuses UDS 0x19 (NRC 0x11) -> tests the UDS->KWP fallback; U0155 stored
-//   0x7E0/0x7E8 Engine (KWP)    : sends "response pending" (0x78) once before answering
+//   0x7E0/0x7E8 Engine (KWP)    : sends "response pending" (0x78) once before answering; like the Panamera V8's
+//                                 Continental DME: no session 01 (7F 10 12), local identifiers 21 xx and only its
+//                                 own 22 F0xx identifiers (the hybrid versions' 22 identifiers: 7F 22 12)
 // and two K-line units of an older car (ISO 14230, fast init), reached with LINK_KLINE:
 //   address 0x11 Engine (KWP)   : P0123 stored          address 0x64 Cluster (KWP) : no faults
 // and one unit behind the gateway on VW TP 2.0 (frame-level simulation, see Tp20Ecu):
@@ -91,6 +93,7 @@ public:
         uint8_t sid = q[0]; uint8_t q1 = n > 1 ? q[1] : 0, q2 = n > 2 ? q[2] : 0, q3 = n > 3 ? q[3] : 0;
         auto nrc = [&](uint8_t c) { reply(rid, {0x7F, sid, c}); };
         if (e.pending > 0 && sid == 0x18) { e.pending--; nrc(0x78); }
+        if (sid == 0x10 && tx == 0x7E0 && q1 == 0x01) return nrc(0x12);
         if (sid == 0x10) {
             if (q1 != e.session) { e.unlocked = false; e.seedOut = false; }      // a session change locks the unit again
             e.session = q1; reply(rid, {0x50, q1}); return;
@@ -186,6 +189,8 @@ public:
                         0x0A, 0x00, 0x0B, 0x00, 0x0C, 0x00, 0x0D, 0x00});
             return;
         }
+        if (sid == 0x21 && tx == 0x7E0) { reply(rid, {0x61, q1, 0x2A}); return; }
+        if (sid == 0x22 && tx == 0x7E0) { if (q1 == 0xF0) { reply(rid, {0x62, q1, q2, 0x01}); return; } return nrc(0x12); }
         if (sid == 0x3E) { reply(rid, {0x7E}); return; }
         if (sid == 0x14) { if (tx == 0x70F && e.session != 0x89) return nrc(0x22); e.cleared = true; reply(rid, {0x54, 0xFF, 0x00}); return; }
         nrc(0x11);

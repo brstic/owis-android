@@ -68,7 +68,8 @@ public:
 
     bool open() override {
         op2ActivePipe() = &usb;
-        if (PassThruOpen(nullptr, &dev) != STATUS_NOERROR) {
+        // Right after it is plugged in the adapter's first answer is often garbled ("aro" for "ari"): try once more.
+        if (PassThruOpen(nullptr, &dev) != STATUS_NOERROR && (sleepMs(1000), PassThruOpen(nullptr, &dev) != STATUS_NOERROR)) {
             error("[ERROR] the OpenPort 2.0 did not answer (cable and ignition on?)."); op2ActivePipe() = nullptr; return false;
         }
         if (PassThruConnect(dev, J_CAN, 0, 500000, &chan) != STATUS_NOERROR) {

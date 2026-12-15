@@ -24,7 +24,8 @@ struct Dop {
     std::vector<Field> f; int item = -1;
 };
 struct Param { int name; int byte, bit, bits; bool hasConst; double cval; int dop; };
-struct Service { int name; std::string cls, sem; int sess; std::vector<Param> rq, rs; };
+struct Service { int name; std::string cls, sem; int sess; std::vector<Param> rq, rs;
+                 uint32_t ver = 0; };     // a module built from several unit versions: bit i = version i has it (0 = all)
 struct Dtc { uint32_t code; int bits; int text; };
 struct Module {
     std::string key; int name; std::vector<std::pair<int, int>> ids; int proto; std::vector<Service> svc; std::vector<Dtc> dtc;
@@ -87,7 +88,7 @@ public:
             for (auto &p : m["ids"].a) mo.ids.push_back({p[0].i(), p[1].i()});
             for (auto &s : m["svc"].a) {
                 Service sv; sv.name = s[0].i(); sv.cls = s[1].s; sv.sem = s[2].s; sv.sess = s[3].i();
-                sv.rq = params(s[4]); sv.rs = params(s[5]); mo.svc.push_back(std::move(sv));
+                sv.rq = params(s[4]); sv.rs = params(s[5]); sv.ver = (uint32_t)s[6].ll(); mo.svc.push_back(std::move(sv));
             }
             for (auto &d : m["dtc"].a) mo.dtc.push_back({(uint32_t)d[0].ll(), d[1].i(), d[2].i()});
             mods.push_back(std::move(mo));

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <ctime>
 #include <map>
+#include <set>
 
 #define PT_VERSION "0.5"
 
@@ -104,7 +105,7 @@ public:
     void nap(unsigned ms) { sleepMs(quick ? 1 : ms); }
 
     bool loadPack(const std::string &path, std::string &err) {
-        packOk = false; pack = pk::Pack(); curMod = -1; entries.clear();
+        packOk = false; pack = pk::Pack(); curMod = -1; entries.clear(); fitted.clear();
         FILE *f = fopen(path.c_str(), "rb"); if (!f) { err = "cannot open " + path; return false; }
         std::string text; char buf[65536]; size_t n;
         while ((n = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
@@ -508,11 +509,12 @@ public:
         for (const char *s : suf) { size_t l = strlen(s); if (n.size() > l && n.compare(n.size() - l, l, s) == 0) return n.substr(0, n.size() - l); }
         return n;
     }
-    std::vector<Entry> buildEntries(const pk::Module &m) const {
+    std::vector<Entry> buildEntries(const pk::Module &m, uint32_t fit = ~0u) const {
         std::vector<Entry> es; std::map<std::string, int> grp;
         for (int i = 0; i < (int)m.svc.size(); i++) {
             const pk::Service &s = m.svc[i];
             if (s.cls == "E") continue;                // environment-data layout, used by the fault reader
+            if (s.ver && !(s.ver & fit)) continue;    // a function of another unit version (see probeVersions)
             int sid = sidOf(s); double sub = -1, key = -1;
             std::string gk; int role = 0;          // 0 main, 1 stop, 2 result, 3 return-control
             double vw = -1;
@@ -552,7 +554,57 @@ public:
         std::stable_sort(es.begin(), es.end(), [](const Entry &a, const Entry &b) { return a.name < b.name; });
         return es;
     }
-    void selectModule(int mi) { curMod = mi; entries = mi >= 0 && mi < (int)pack.mods.size() ? buildEntries(pack.mods[mi]) : std::vector<Entry>(); }
+    void selectModule(int mi) {
+        curMod = mi; auto f = fitted.find(mi);
+        entries = mi >= 0 && mi < (int)pack.mods.size() ? buildEntries(pack.mods[mi], f == fitted.end() ? ~0u : f->second) : std::vector<Entry>();
+    }
+
+    // Some modules are built from several unit versions under one address (Panamera 970 DME: two hybrid versions
+    // and the V8's Continental unit). Their function lists differ, and functions of a version that is not fitted
+    // are only ever refused. Find out which versions the fitted unit is: for each version read a few identifiers
+    // no other version has; a version none of whose reads is answered, while another version's are, is not fitted.
+    // Remembered per module until forgetVersions() (new connection or pack). Returns the mask of fitted versions.
+    std::map<int, uint32_t> fitted;
+    void forgetVersions() { fitted.clear(); if (curMod >= 0) selectModule(curMod); }
+    uint32_t probeVersions(Bus &b, int mi) {
+        if (mi < 0 || mi >= (int)pack.mods.size()) return ~0u;
+        auto it = fitted.find(mi); if (it != fitted.end()) return it->second;
+        const pk::Module &m = pack.mods[mi];
+        uint32_t all = 0; for (auto &s : m.svc) all |= s.ver;
+        if (!all || !(all & (all - 1))) return ~0u;                       // one version only
+        std::map<std::vector<uint8_t>, uint32_t> owners;                  // request -> versions that have it
+        std::vector<std::pair<std::vector<uint8_t>, int>> reads;          // plain reads: request, service
+        for (int i = 0; i < (int)m.svc.size(); i++) {
+            const pk::Service &s = m.svc[i]; int sid = sidOf(s);
+            std::vector<uint8_t> rq; std::string err; std::vector<std::pair<int, int>> ins;
+            pack.inputsOf(s, ins);
+            if (!ins.empty() || !pack.buildRequest(s, {}, rq, err) || rq.empty()) continue;
+            owners[rq] |= s.ver ? s.ver : all;
+            if ((sid == 0x22 || sid == 0x21 || sid == 0x1A) && (s.cls == "I" || s.cls == "L") && (s.sess & pk::S_DEFAULT) && !(s.sess & 0x100))
+                reads.push_back({rq, i});
+        }
+        int proto = m.proto;
+        if (!connectModule(b, m, proto)) return ~0u;                      // not answering: decide another time
+        uint32_t asked = 0, answered = 0;
+        for (int v = 0; v < 32; v++) {
+            uint32_t bit = 1u << v; if (!(all & bit)) continue;
+            int n = 0; std::set<std::vector<uint8_t>> done;
+            for (auto &r : reads) {
+                if (n >= 4 || stop) break;
+                if (owners[r.first] != bit || done.count(r.first)) continue;   // only this version has it
+                done.insert(r.first); n++; asked |= bit;
+                std::vector<uint8_t> x;
+                if (b.xfer(r.first, x, 1500) && !x.empty() && x[0] == (uint8_t)(r.first[0] + 0x40)) answered |= bit;
+            }
+        }
+        // no answer at all (unit asleep, or none of the probes known): keep everything
+        uint32_t fit = answered ? (answered | (all & ~asked)) : ~0u;
+        if (stop) return ~0u;
+        fitted[mi] = fit;
+        if (fit != ~0u) log("[version] " + modName(m) + ": the fitted unit is not every version in the data; functions of the others are hidden");
+        if (mi == curMod) selectModule(mi);
+        return fit;
+    }
 
     // session handling: enter the extended session when the service does not run in the default one
     void ensureSession(Bus &b, const pk::Service &s, int proto) {
@@ -560,15 +612,28 @@ public:
         std::vector<uint8_t> r;
         if (proto == PROTO_KWP) b.xfer({0x10, 0x89}, r, 1500); else b.xfer({0x10, 0x03}, r, 1500);
     }
+    bool tpShort = false;                  // this unit wants a bare KWP Tester Present "3E" (answers 3E 01 with 7F 3E 13)
     void testerPresent(Bus &b, int proto) {
         std::vector<uint8_t> r;
-        if (proto == PROTO_KWP) b.xfer({0x3E, 0x01}, r, 300); else b.send({0x3E, 0x80});
+        if (proto != PROTO_KWP) { b.send({0x3E, 0x80}); return; }
+        if (tpShort) { b.xfer({0x3E}, r, 300); return; }
+        b.xfer({0x3E, 0x01}, r, 300);
+        if (b.lastNrc == 0x13 && b.xfer({0x3E}, r, 300)) tpShort = true;   // Panamera V8 Continental DME, 2026-12-15
     }
     bool connectModule(Bus &b, const pk::Module &m, int &proto) {
+        tpShort = false;
         for (auto &pp : m.ids) {
             if (!link(b, m, pp)) return false;
             std::vector<uint8_t> r;
-            if (m.proto != PROTO_KWP && !kwpOnly(b)) { b.xfer({0x10, 0x01}, r, 600); if (b.gotAnswer) { proto = PROTO_UDS; return true; } }
+            if (m.proto != PROTO_KWP && !kwpOnly(b)) {
+                b.xfer({0x10, 0x01}, r, 600);
+                // a KWP2000 unit has no session 01 and turns it down (7F 10 12): try its own default session next
+                if (b.gotAnswer && b.lastNrc != 0x12 && b.lastNrc != 0x11) { proto = PROTO_UDS; return true; }
+                if (b.gotAnswer) {
+                    b.xfer({0x10, 0x81}, r, 600);
+                    proto = b.gotAnswer && b.lastNrc == 0 ? PROTO_KWP : PROTO_UDS; return true;
+                }
+            }
             b.xfer({0x10, 0x81}, r, 600);
             if (b.gotAnswer) { proto = (b.lastNrc == 0x12 || b.lastNrc == 0x11) && !kwpOnly(b) ? PROTO_UDS : PROTO_KWP; return true; }
         }
@@ -645,7 +710,9 @@ public:
         }
         if (!quiet) out("> " + hexStr(rq));
         bool ok = b.xfer(rq, r, 3000);
-        if (!ok && (b.lastNrc == 0x7F || b.lastNrc == 0x7E || b.lastNrc == 0x80)) {   // retry in the extended session
+        // retry in the extended session. KWP2000 units (Panamera V8 Continental DME) also answer "service not
+        // supported" (0x11) for a service that only exists in their diagnostic session 0x89 (routines, 2026-12-15)
+        if (!ok && (b.lastNrc == 0x7F || b.lastNrc == 0x7E || b.lastNrc == 0x80 || (proto == PROTO_KWP && b.lastNrc == 0x11))) {
             std::vector<uint8_t> x; if (proto == PROTO_KWP) b.xfer({0x10, 0x89}, x, 1500); else b.xfer({0x10, 0x03}, x, 1500);
             ok = b.xfer(rq, r, 3000);
         }

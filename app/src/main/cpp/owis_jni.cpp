@@ -113,6 +113,7 @@ static int linkRead(uint8_t *buf, int max, int timeoutMs) {
 }
 static void dropBuses() {
     g_jobUse.clear(); g_en.stop = false;     // the Stop that ended the old connection is spent
+    g_en.forgetVersions();                  // another car or adapter: find the fitted unit versions again
     if (g_recording) { g_rec.close(); g_recording = false; }
     g_replay.reset(); g_sim.reset(); useDemoKeys(false);
     if (g_elm) { g_elm->close(); g_elm.reset(); }
@@ -289,7 +290,8 @@ JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeModules(JNIEnv *e, jcl
     for (size_t i = 0; i < g_en.pack.mods.size(); i++) {
         const pk::Module &m = g_en.pack.mods[i];
         int n[128] = {0};
-        for (auto &sv : m.svc) if (!sv.cls.empty() && sv.cls != "E") n[(unsigned char)sv.cls[0] & 127]++;
+        auto f = g_en.fitted.find((int)i); uint32_t fit = f == g_en.fitted.end() ? ~0u : f->second;
+        for (auto &sv : m.svc) if (!sv.cls.empty() && sv.cls != "E" && (!sv.ver || (sv.ver & fit))) n[(unsigned char)sv.cls[0] & 127]++;
         if (i) o += ",";
         o += "{\"i\":" + std::to_string(i) + ",\"key\":" + q(m.key) + ",\"name\":" + q(g_en.modName(m)) +
              ",\"link\":" + std::to_string(m.link) + ",\"live\":" + std::to_string(n['L']) + ",\"tests\":" + std::to_string(n['A']) +
@@ -318,6 +320,7 @@ JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeClearUnit(JNIEnv *, j
 }
 
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeFunctions(JNIEnv *e, jclass, jint mi, jstring filter) {
+    if (bus()) g_en.probeVersions(*bus(), mi);   // several unit versions in one module: list only the fitted one's functions
     g_en.selectModule(mi); std::string f = jToStr(e, filter);
     std::string o = "["; bool first = true;
     for (size_t i = 0; i < g_en.entries.size(); i++) { const Entry &en = g_en.entries[i];

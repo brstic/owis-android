@@ -202,7 +202,8 @@ private fun valueStart(p: String): Int {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LiveTab(ui: UiState, vm: MainViewModel, onShareCsv: () -> Unit) {
-    val reads = ui.functions.filter { it.cat == "L" }
+    // values the unit already turned down (Values tab) are not offered for watching
+    val reads = ui.functions.filter { it.cat == "L" && ui.values[it.index]?.ok != false }
     var selected by remember(ui.unitIndex, reads.size) { mutableStateOf(reads.take(4).map { it.index }.toSet()) }
     var picking by remember { mutableStateOf(false) }
     val tiles = ui.live.entries.toList()
