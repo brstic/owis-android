@@ -33,6 +33,8 @@ object Native {
     external fun nativeLive(moduleIndex: Int, sel: IntArray?, rounds: Int)
     external fun nativeReadValues(moduleIndex: Int, sel: IntArray): String
     external fun nativeStop()
+    /** The safety note for a function that moves or changes something ("" when none applies). */
+    external fun nativeSafetyNote(moduleIndex: Int, entry: Int): String
     external fun nativeJobs(): String
     external fun nativeJobInputs(id: String): String
     external fun nativeRunJob(id: String, nums: DoubleArray?, texts: Array<String>?): Boolean

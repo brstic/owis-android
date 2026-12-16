@@ -27,6 +27,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.Icons
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -207,6 +209,8 @@ class MainActivity : ComponentActivity() {
         val bf = IntentFilter(android.bluetooth.BluetoothDevice.ACTION_FOUND)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(foundReceiver, bf, Context.RECEIVER_EXPORTED) else registerReceiver(foundReceiver, bf)
         if (savedInstanceState == null) handleIncoming(intent)
+        com.owis.diag.ai.AiHub.init(this, vm)
+        vm.connectHook = { startConnect() }
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
 
         setContent {
@@ -214,6 +218,10 @@ class MainActivity : ComponentActivity() {
             val stack = vm.stack                     // in the ViewModel: survives rotation and theme changes
             var showConnect by remember { mutableStateOf(false) }
             var showMore by remember { mutableStateOf(false) }
+            var showAi by remember { mutableStateOf(false) }
+            val aiAsk by vm.aiAsk.collectAsStateWithLifecycle()
+            val aiState by com.owis.diag.ai.AiHub.state.collectAsStateWithLifecycle()
+            val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
             val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) importFolder(uri) }
             val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) importUris(uris) }
             var showImport by remember { mutableStateOf(false) }
@@ -249,7 +257,14 @@ class MainActivity : ComponentActivity() {
                         onWifiSettings = { runCatching { startActivity(Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)) } })
                     if (showMore) MoreSheet(ui, onDismiss = { showMore = false }, onPickVehicle = { push(Route.Vehicles) },
                         onImport = openImport, onReplay = { replayer.launch(arrayOf("*/*")) }, onLog = { push(Route.Log) },
-                        onShareLogs = ::shareLogs, onShareReport = { shareReport(ui.reportHtml) }, onRedact = vm::setRedactVin, version = version)
+                        onShareLogs = ::shareLogs, onShareReport = { shareReport(ui.reportHtml) }, onRedact = vm::setRedactVin, version = version,
+                        aiOn = aiState.on, onAi = { showAi = true })
+                    if (showAi) com.owis.diag.ui.screen.AiAccessSheet(aiState, onDismiss = { showAi = false },
+                        onOn = { on -> if (on && Build.VERSION.SDK_INT >= 33) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            com.owis.diag.ai.AiHub.setOn(on) },
+                        onAccess = com.owis.diag.ai.AiHub::setAccess, onNewPairing = com.owis.diag.ai.AiHub::newPairing,
+                        onCopy = { copyText("OWIS AI access", com.owis.diag.ai.AiHub.setupText()); toast("Setup copied — paste it to your AI or into its settings") })
+                    aiAsk?.let { a -> com.owis.diag.ui.screen.AiAskDialog(a.title, a.text, onAllow = { vm.answerAi(true) }, onDeny = { vm.answerAi(false) }) }
                     LaunchedEffect(importDone.value) { if (importDone.value > 0) showImport = false }
                     if (showImport) ImportSheet(importBusy.value, remember { clipboardLink() }, onDismiss = { showImport = false },
                         onLink = ::importLink, onFiles = { filePicker.launch(arrayOf("*/*")) }, onFolder = { importer.launch(null) })
@@ -262,7 +277,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        vm.connectHook = null
+        if (isFinishing) com.owis.diag.ai.AiHub.detach(vm)
         runCatching { unregisterReceiver(usbReceiver) }; runCatching { unregisterReceiver(foundReceiver) }; stopScan()
+    }
+
+    private fun copyText(label: String, text: String) {
+        (getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText(label, text))
     }
 
     // ---- files -----------------------------------------------------------------------------------------------------

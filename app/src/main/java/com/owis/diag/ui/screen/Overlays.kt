@@ -219,12 +219,15 @@ private fun Step(n: Int, icon: ImageVector, title: String, text: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MoreSheet(ui: UiState, onDismiss: () -> Unit, onPickVehicle: () -> Unit, onImport: () -> Unit, onReplay: () -> Unit, onLog: () -> Unit,
-              onShareLogs: () -> Unit, onShareReport: () -> Unit, onRedact: (Boolean) -> Unit, version: String) {
+              onShareLogs: () -> Unit, onShareReport: () -> Unit, onRedact: (Boolean) -> Unit, version: String,
+              aiOn: Boolean = false, onAi: () -> Unit = {}) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text("More", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 20.dp, bottom = 8.dp))
             ListRow(Icons.Rounded.DirectionsCar, "Choose the model line", ui.vehicle?.title ?: "${ui.packs.size} lines available", { onDismiss(); onPickVehicle() })
             ListRow(Icons.Rounded.FolderOpen, "Import vehicle data", "From a link, a .zip, files or a folder", { onDismiss(); onImport() })
+            ListRow(Icons.Rounded.SmartToy, "AI access", if (aiOn) "On — an AI on this Wi-Fi can use OWIS" else "Let an AI on this Wi-Fi diagnose the car through OWIS",
+                { onDismiss(); onAi() })
             ListRow(Icons.Rounded.History, "Play a recording", "Replay a saved session (.ptrace) without the car", { onDismiss(); onReplay() })
             ListRow(Icons.Rounded.Terminal, "Session log", if (ui.recording) "Recording this session" else "What OWIS said", { onDismiss(); onLog() })
             ListRow(Icons.Rounded.IosShare, "Share logs & recordings", "Send the saved session files off the phone", { onDismiss(); onShareLogs() })
@@ -269,4 +272,69 @@ fun ImportSheet(busy: String?, clipboardLink: String?, onDismiss: () -> Unit, on
             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
     }
+}
+
+/** AI access: one switch, the address and pairing code to give the AI, and how much it may do. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AiAccessSheet(st: com.owis.diag.ai.AiState, onDismiss: () -> Unit, onOn: (Boolean) -> Unit, onAccess: (com.owis.diag.ai.AiAccess) -> Unit,
+                  onNewPairing: () -> Unit, onCopy: () -> Unit) {
+    var recent by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(st.on) { while (true) { recent = com.owis.diag.ai.AiHub.recent(); com.owis.diag.ai.AiHub.refreshAddresses(); kotlinx.coroutines.delay(2000) } }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
+            Text("AI access", style = MaterialTheme.typography.headlineSmall)
+            Text("An AI on a computer on the same Wi-Fi uses OWIS like you do: it reads faults and live values, and can run tests, routines, services and coding. It works with any AI that speaks MCP (Claude, Cursor, VS Code, LM Studio…) or plain HTTP.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+            ListRow(Icons.Rounded.SmartToy, if (st.on) "On" else "Off", if (st.on) (if (st.running) "Waiting for the AI" else st.error ?: "Starting…") else "Tap to let an AI connect",
+                { onOn(!st.on) }, trailing = { Switch(checked = st.on, onCheckedChange = onOn) })
+            if (st.on) {
+                Spacer(Modifier.height(8.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("Address", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(st.url.ifEmpty { "Connect the phone to Wi-Fi (or turn its hotspot on)" }, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Pairing code", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(st.token, style = MaterialTheme.typography.titleMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace))
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                BigButton("Copy setup for the AI", Icons.Rounded.ContentCopy, onCopy)
+                Text("Paste it to the AI, or into its MCP settings. It has the address, the code and the setup lines for Claude Code, Claude Desktop, Cursor, VS Code and plain HTTP.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                Text("What the AI may do", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp))
+                com.owis.diag.ai.AiAccess.entries.forEach { a ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onAccess(a) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = st.access == a, onClick = { onAccess(a) })
+                        Column(Modifier.weight(1f)) { Text(a.label, style = MaterialTheme.typography.titleSmall)
+                            Text(a.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
+                if (recent.isNotEmpty()) {
+                    Text("Last requests", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 14.dp, bottom = 4.dp))
+                    recent.take(8).forEach { Text(it, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                TextButton(onClick = onNewPairing, modifier = Modifier.padding(top = 8.dp)) { Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(8.dp)); Text("New pairing code (disconnects the AI)") }
+                Text("While AI access is on the phone stays awake and reachable, which uses more battery. Turn it off when you are done.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+        }
+    }
+}
+
+/** The AI asks to change something ("Ask on the phone" mode): Allow or Don't allow, nothing else. */
+@Composable
+fun AiAskDialog(title: String, text: String, onAllow: () -> Unit, onDeny: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDeny,
+        icon = { Icon(Icons.Rounded.SmartToy, null) },
+        title = { Text("AI: $title", textAlign = androidx.compose.ui.text.style.TextAlign.Center) },
+        text = { Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { Button(onClick = onAllow, shape = RoundedCornerShape(14.dp)) { Text("Allow") } },
+        dismissButton = { TextButton(onClick = onDeny) { Text("Don't allow") } },
+        shape = RoundedCornerShape(26.dp),
+    )
 }

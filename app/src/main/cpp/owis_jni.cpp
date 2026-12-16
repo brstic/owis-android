@@ -422,6 +422,14 @@ JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeLive(JNIEnv *e, jclass, j
 }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeStop(JNIEnv *, jclass) { g_en.stop = true; }
 
+// The plain-language safety note for a function that moves or changes something ("" when none applies).
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeSafetyNote(JNIEnv *e, jclass, jint mi, jint entry) {
+    if (!g_en.packOk || mi < 0 || mi >= (int)g_en.pack.mods.size()) return toJ(e, "");
+    if (mi != g_en.curMod) g_en.selectModule(mi);
+    if (entry < 0 || entry >= (int)g_en.entries.size()) return toJ(e, "");
+    const Entry &en = g_en.entries[entry]; const pk::Module &m = g_en.pack.mods[mi];
+    return toJ(e, pt::safetyNote(en.cat, m.key, g_en.modName(m), en.name));
+}
 // Guided jobs: title, the safety / conditions note, the units they use and how many values the user chooses.
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeJobs(JNIEnv *e, jclass) {
     std::string o = "["; bool first = true;

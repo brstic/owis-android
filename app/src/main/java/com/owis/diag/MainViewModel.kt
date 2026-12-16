@@ -14,6 +14,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -85,8 +89,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var elmLink: StreamLink? = null
 
     private val callbacks = NativeCallbacks(
-        log = { line -> appendLog(line) },
-        out = { line -> appendLog(line); _ui.update { it.copy(out = (it.out + line).takeLast(300)) } },
+        log = { line -> capture?.add(line); appendLog(line) },
+        out = { line -> capture?.add(line); appendLog(line); _ui.update { it.copy(out = (it.out + line).takeLast(300)) } },
         live = { _, values, names ->
             if (values.isNotEmpty()) {
                 val row = StringBuilder(System.currentTimeMillis().toString())
@@ -359,6 +363,65 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         io("Running ${job.title}…") { val ok = Native.nativeRunJob(job.id, nums, texts); _ui.update { it.copy(runOk = ok) } }
     }
     fun clearRun() = _ui.update { it.copy(running = null, runOk = null, out = emptyList()) }
+
+    // ---- AI access (the MCP server runs engine calls through here) ------------------------------------------------
+    /** Log and output lines of the engine call the AI is running (null when none). */
+    @Volatile private var capture: MutableList<String>? = null
+    /** The activity's connect (it owns the Bluetooth / USB permissions); set while the activity lives. */
+    @Volatile var connectHook: (() -> Unit)? = null
+    /** A change the AI wants to make, waiting for a tap on the phone ("Ask on the phone" mode). */
+    data class AiAsk(val title: String, val text: String, val answer: CompletableDeferred<Boolean>)
+    private val _aiAsk = MutableStateFlow<AiAsk?>(null)
+    val aiAsk = _aiAsk.asStateFlow()
+    fun answerAi(yes: Boolean) { _aiAsk.value?.answer?.complete(yes); _aiAsk.value = null }
+    suspend fun askOnPhone(title: String, text: String): Boolean {
+        val a = AiAsk(title, text, CompletableDeferred())
+        _aiAsk.value = a
+        val r = withTimeoutOrNull(120_000) { a.answer.await() } ?: false
+        if (_aiAsk.value === a) _aiAsk.value = null
+        return r
+    }
+
+    /** Result of an engine call made for the AI: what it returned plus the log lines it wrote. */
+    class EngineRun<T>(val value: T, val lines: List<String>)
+
+    /**
+     * Runs [block] on the engine worker for the AI, with the phone showing [status] like any other action.
+     * Waits up to [waitBusy] ms when the phone is already busy (the screen started something).
+     */
+    suspend fun <T> engine(status: String, waitBusy: Long = 15_000, block: () -> T): EngineRun<T> {
+        val t0 = System.currentTimeMillis()
+        while (true) {
+            var got = false
+            _ui.update { if (it.busy) it else { got = true; it.copy(busy = true, status = "AI: $status") } }
+            if (got) break
+            if (System.currentTimeMillis() - t0 > waitBusy) throw IllegalStateException("The phone is busy (${_ui.value.status}). Try again in a moment, or call stop.")
+            delay(200)
+        }
+        val lines = java.util.Collections.synchronizedList(mutableListOf<String>())
+        try {
+            return withContext(worker) {
+                capture = lines
+                try { EngineRun(block(), lines.toList()) } finally { capture = null }
+            }
+        } finally { _ui.update { it.copy(busy = false) } }
+    }
+    /** Quick engine reads that never talk to the car (lists, inputs): no busy flag. */
+    suspend fun <T> quick(block: () -> T): T = withContext(worker) { block() }
+
+    /** Keep the screens in step with what the AI did. */
+    fun aiScanned(json: String, html: String) {
+        val res = Parse.scan(json)
+        _ui.update { it.copy(scan = res.filter { u -> u.mod >= 0 }.associateBy { u -> u.mod }, scanAt = System.currentTimeMillis(),
+            reportHtml = html, status = "${res.size} control units answered") }
+    }
+    fun aiUnitRead(i: Int, json: String) {
+        val u = Parse.unitOne(json) ?: return
+        _ui.update { st -> st.copy(scan = if (u.present) st.scan + (i to u) else st.scan, unit = if (st.unitIndex == i) u else st.unit) }
+    }
+    fun aiVehicleLoaded(v: Vehicle?) { if (v != null) _ui.update { it.copy(vehicle = v, status = v.title, scan = emptyMap(), scanAt = 0) } }
+    fun aiAfterLoad() = loadVehicle()
+    fun dataDirPublic() = dataDir()
 
     // ---- session -------------------------------------------------------------------------------------------------
     fun setRedactVin(on: Boolean) {

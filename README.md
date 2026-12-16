@@ -139,6 +139,13 @@ The engine is unchanged; the Android-specific parts are small and self-contained
 
 K-line (996 / 986 / 955) is not available over the OpenPort 2.0 yet; an ELM327 / vLinker does the K-line init itself.
 
+## AI access (MCP)
+
+Turn on **⋮ → AI access** and an AI on the same Wi-Fi can use OWIS: check the car, read faults and live values,
+run tests, routines, services and coding. It works with any MCP client (Claude Code, Claude Desktop, Cursor,
+VS Code, LM Studio…) and with plain HTTP / OpenAPI. You choose: full control, ask on the phone before every
+change, or read only. Setup: [docs/AI_ACCESS.md](docs/AI_ACCESS.md).
+
 ## Vehicle data (and coding keys)
 
 Like desktop OWIS, the app **ships no vehicle data**. You build it once on a computer from your own licensed
