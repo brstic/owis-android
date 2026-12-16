@@ -48,8 +48,8 @@ fun HomeScreen(
                 Panel {
                     EmptyState(Icons.Rounded.FolderOpen, "Add your vehicle data",
                         "OWIS ships no vehicle data. Build it once on a PC from your own diagnostic installation " +
-                            "(Get-vehicle-data), then import that folder here — with owis.keys for coding.") {
-                        BigButton("Import data folder", Icons.Rounded.FolderOpen, onImport)
+                            "(Get-vehicle-data), then import it here — a folder, a .zip or a download link, with owis.keys for coding.") {
+                        BigButton("Import vehicle data", Icons.Rounded.FolderOpen, onImport)
                     }
                 }
             }

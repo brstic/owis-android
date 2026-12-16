@@ -27,6 +27,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.owis.diag.ui.screen.*
 import com.owis.diag.ui.theme.OwisTheme
@@ -203,6 +206,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(usbReceiver, filter)
         val bf = IntentFilter(android.bluetooth.BluetoothDevice.ACTION_FOUND)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(foundReceiver, bf, Context.RECEIVER_EXPORTED) else registerReceiver(foundReceiver, bf)
+        if (savedInstanceState == null) handleIncoming(intent)
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
 
         setContent {
@@ -210,7 +214,10 @@ class MainActivity : ComponentActivity() {
             val stack = vm.stack                     // in the ViewModel: survives rotation and theme changes
             var showConnect by remember { mutableStateOf(false) }
             var showMore by remember { mutableStateOf(false) }
-            val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) importData(uri) }
+            val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) importFolder(uri) }
+            val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) importUris(uris) }
+            var showImport by remember { mutableStateOf(false) }
+            val openImport = { showImport = true }
             val replayer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) replaySession(uri) }
             val push: (Route) -> Unit = { stack.add(it) }
             val pop: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
@@ -227,12 +234,12 @@ class MainActivity : ComponentActivity() {
                                 onConnection = { if (hasBtPermission()) refreshPaired(); showConnect = true },
                                 onCheck = { vm.check(); push(Route.Check) }, onOpenCheck = { push(Route.Check) },
                                 onUnit = openUnit, onService = { push(Route.Service) }, onPickVehicle = { push(Route.Vehicles) },
-                                onMore = { showMore = true }, onImport = { importer.launch(null) }, onReadCar = { vm.readCarAgain() })
+                                onMore = { showMore = true }, onImport = openImport, onReadCar = { vm.readCarAgain() })
                             Route.Check -> CheckScreen(ui, vm, onBack = pop, onUnit = { openUnit(it, null) }, onShareReport = { shareReport(ui.reportHtml) })
                             is Route.Unit -> UnitScreen(ui, vm, r.tab, onBack = pop, onConnect = { showConnect = true }, onShareCsv = ::shareCsv)
                             Route.Service -> ServiceScreen(ui, vm, onBack = pop, onConnect = { showConnect = true })
                             Route.Log -> LogScreen(ui, onBack = pop, onShareLogs = ::shareLogs)
-                            Route.Vehicles -> VehiclePickerScreen(ui, onBack = pop, onPick = { vm.pickVehicle(it); pop() }, onImport = { importer.launch(null) })
+                            Route.Vehicles -> VehiclePickerScreen(ui, onBack = pop, onPick = { vm.pickVehicle(it); pop() }, onImport = openImport)
                         }
                     }
                     if (showConnect) ConnectSheet(ui, paired.value, nearby.value, scanning.value,
@@ -241,8 +248,11 @@ class MainActivity : ComponentActivity() {
                         onBluetoothSettings = { runCatching { startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } },
                         onWifiSettings = { runCatching { startActivity(Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)) } })
                     if (showMore) MoreSheet(ui, onDismiss = { showMore = false }, onPickVehicle = { push(Route.Vehicles) },
-                        onImport = { importer.launch(null) }, onReplay = { replayer.launch(arrayOf("*/*")) }, onLog = { push(Route.Log) },
+                        onImport = openImport, onReplay = { replayer.launch(arrayOf("*/*")) }, onLog = { push(Route.Log) },
                         onShareLogs = ::shareLogs, onShareReport = { shareReport(ui.reportHtml) }, onRedact = vm::setRedactVin, version = version)
+                    LaunchedEffect(importDone.value) { if (importDone.value > 0) showImport = false }
+                    if (showImport) ImportSheet(importBusy.value, remember { clipboardLink() }, onDismiss = { showImport = false },
+                        onLink = ::importLink, onFiles = { filePicker.launch(arrayOf("*/*")) }, onFolder = { importer.launch(null) })
                     var intro by remember { mutableStateOf(!vm.launchLogoShown) }
                     if (intro) com.owis.diag.ui.LaunchLogo { vm.launchLogoShown = true; intro = false }
                 }
@@ -256,19 +266,72 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---- files -----------------------------------------------------------------------------------------------------
-    private fun importData(tree: Uri) {
-        val root = DocumentFile.fromTreeUri(this, tree) ?: return
-        val dst = File(getExternalFilesDir(null), "data").apply { mkdirs() }
-        var n = 0
-        root.listFiles().forEach { f ->
-            val name = f.name ?: return@forEach
-            if ((name.endsWith(".json") && !name.endsWith("_de.json")) || name == "owis.keys") runCatching {
-                contentResolver.openInputStream(f.uri)?.use { input -> File(dst, name).outputStream().use { input.copyTo(it) }; n++ }
+    private val importBusy = mutableStateOf<String?>(null)
+    private val importDone = mutableIntStateOf(0)            // bumps after a successful import: closes the sheet
+    private fun dataDir() = File(getExternalFilesDir(null), "data").apply { mkdirs() }
+
+    /** Runs an import off the main thread, then reloads the packs and says what came in. */
+    private fun runImport(what: String, work: (DataImport.Result) -> Unit) {
+        if (importBusy.value != null) return
+        importBusy.value = what
+        lifecycleScope.launch(Dispatchers.IO) {
+            val r = DataImport.Result()
+            val err = runCatching { work(r) }.exceptionOrNull()
+            android.util.Log.i("OWIS", "import: " + r.message() + (err?.let { " — error: $it" } ?: ""))
+            runOnUiThread {
+                importBusy.value = null
+                toast(if (err != null && r.count == 0) "Import failed: ${err.message ?: err.javaClass.simpleName}" else r.message())
+                if (r.count > 0) { vm.refreshData(); importDone.intValue++ }
             }
         }
-        toast(if (n > 0) "Imported $n files" else "No vehicle data (.json) or owis.keys found in that folder")
-        vm.refreshData()
     }
+    private fun importFolder(tree: Uri) = runImport("Importing…") { r ->
+        val root = DocumentFile.fromTreeUri(this, tree) ?: return@runImport
+        fun walk(d: DocumentFile, depth: Int) {
+            d.listFiles().forEach { f ->
+                if (f.isDirectory) { if (depth < 2) walk(f, depth + 1) }
+                else runCatching { contentResolver.openInputStream(f.uri)?.use { DataImport.importStream(it, f.name ?: "", dataDir(), r) } }
+            }
+        }
+        walk(root, 0)
+    }
+    private fun importUris(uris: List<Uri>) = runImport("Importing…") { r ->
+        uris.forEach { u ->
+            val name = DocumentFile.fromSingleUri(this, u)?.name ?: u.lastPathSegment ?: ""
+            runCatching { contentResolver.openInputStream(u)?.use { DataImport.importStream(it, name, dataDir(), r) } }
+        }
+    }
+    private fun importLink(link: String) = runImport("Connecting…") { r ->
+        val tmp = File(cacheDir, "import.download")
+        try {
+            val name = DataImport.download(link, tmp) { done, total ->
+                val mb = { b: Long -> "%.1f MB".format(b / 1_048_576.0) }
+                importBusy.value = "Downloading… " + (if (total > 0) "${mb(done)} of ${mb(total)}" else mb(done))
+            }
+            importBusy.value = "Importing…"
+            tmp.inputStream().use { DataImport.importStream(it, name, dataDir(), r) }
+        } finally { tmp.delete() }
+    }
+    /** A link on the clipboard pre-fills the field (copied from an email or chat). */
+    private fun clipboardLink(): String? = runCatching {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()?.takeIf { DataImport.looksLikeUrl(it) }
+    }.getOrNull()
+    /** Opened or shared into OWIS (an email attachment, a downloaded .zip): import it right away. */
+    private fun handleIncoming(intent: Intent?) {
+        intent ?: return
+        val uris = when (intent.action) {
+            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            Intent.ACTION_SEND -> listOfNotNull(if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)) ?: emptyList()
+            else -> emptyList()
+        }
+        if (uris.isNotEmpty()) importUris(uris)
+        else if (intent.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { DataImport.looksLikeUrl(it) }?.let(::importLink)
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleIncoming(intent) }
     private fun replaySession(uri: Uri) {
         val tmp = File(cacheDir, "replay.ptrace")
         runCatching { contentResolver.openInputStream(uri)?.use { i -> tmp.outputStream().use { i.copyTo(it) } } }

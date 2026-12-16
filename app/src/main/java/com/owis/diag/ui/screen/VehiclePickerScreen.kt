@@ -19,8 +19,8 @@ fun VehiclePickerScreen(ui: UiState, onBack: () -> Unit, onPick: (PackInfo) -> U
     var q by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
         TopBar("Choose your Porsche", "${ui.packs.size} model lines", onBack)
-        if (ui.packs.isEmpty()) { EmptyState(Icons.Rounded.FolderOpen, "No vehicle data", "Import the data folder you built on a PC.") {
-            BigButton("Import data folder", Icons.Rounded.FolderOpen, onImport) }; return@Column }
+        if (ui.packs.isEmpty()) { EmptyState(Icons.Rounded.FolderOpen, "No vehicle data", "Import the data you built on a PC: a folder, a .zip or a link.") {
+            BigButton("Import vehicle data", Icons.Rounded.FolderOpen, onImport) }; return@Column }
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(14.dp),

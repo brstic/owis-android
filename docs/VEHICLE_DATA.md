@@ -61,7 +61,7 @@ English text export (a German installation has one too). The script fetches the 
 ## Step 2 — Copy the files to the phone
 
 Copy the **`*.json`** files from the `data` folder (and `owis.keys`, if you built it) to the phone, all **into one
-folder**, for example `Download/owis`. Any of these works:
+folder** (or zip them into one `.zip`), for example `Download/owis`. Any of these works:
 
 - a USB cable (the phone shows up as a drive),
 - Google Drive / OneDrive / email to yourself, then save the files on the phone,
@@ -76,12 +76,24 @@ You only need the packs for your own cars, e.g. just `9x7.json` for a 997.
 ## Step 3 — Import in the app
 
 1. Open **OWIS**.
-2. Tap **Import data folder** on the home screen (it's there when the app has no data yet). Later: **⋮ → Import vehicle data**.
-3. Pick the folder from Step 2 and tap **Use this folder → Allow**.
+2. Tap **Import vehicle data** on the home screen (it's there when the app has no data yet). Later: **⋮ → Import vehicle data**.
+3. Pick one of three ways:
+   - **Download link**: paste a link to a `.zip`, a `.json` pack or `owis.keys` and tap **Download and import**.
+     Google Drive, Dropbox, OneDrive and GitHub share links work as they are. A link on the clipboard is filled in
+     for you. The link must start with `https://`.
+   - **Choose files**: pick a `.zip`, the `.json` packs and `owis.keys` (several at once).
+   - **Choose a folder**: pick the folder from Step 2, then **Use this folder → Allow**.
 
-The app says **"Imported N files"**. Connect the adapter. OWIS reads the VIN and opens the right pack by itself.
+Even quicker: open a `.zip`, `.json` or `owis.keys` (an email attachment, a download) and choose **OWIS**, or share
+it to OWIS. It's imported right away.
 
-To update later, build again and import again. Files with the same name are replaced.
+OWIS recognises the files by their content, not their names: `G1 (1).json`, a folder inside the zip, a zip inside
+the zip, a `.gz`, all fine. German working copies (`_de.json`) and other files are skipped.
+
+The app says what it imported, e.g. **"Imported 2 model lines (9x7, E1) and owis.keys"**. Connect the adapter. OWIS
+reads the VIN and opens the right pack by itself.
+
+To update later, build again and import again. Packs of the same model line are replaced.
 
 ---
 
@@ -107,7 +119,9 @@ retried, because a wrong key costs one of the unit's unlock attempts.
 | `Tip: for the exact English names ... pip install javaobj-py3` | Run that one command, then the script again (otherwise the built-in translation is used). |
 | `Built 0 vehicle line(s)` | Wrong folder. Pick the folder named **`Projects-V`** itself — the one with sub-folders like `G1`, `992`, `9x1`. |
 | Your 996 / 997 / Cayenne 955 is missing | Point it at `PIDT_MIG\Projects-V` too (the script does it automatically when the two sit side by side). |
-| `No vehicle data (.json) or owis.keys found in that folder` | You picked the wrong folder on the phone, or the files ended up one level deeper. Pick the folder that directly holds the `.json` files. |
+| `No vehicle data (.json) or owis.keys found there` | Wrong folder, file or link: it holds no packs and no `owis.keys`. |
+| `That link opened a web page, not a file` | The link isn't shared publicly, or it's a page about the file. Share it as "anyone with the link", or use a direct download link. |
+| `Use an https:// link` | Android blocks plain `http://` downloads. Use an `https://` link, or copy the files over. |
 | The app shows the wrong car | **⋮ → Choose the model line** and pick it by hand. |
 | Coding says no key | `owis.keys` is missing, or that unit's algorithm isn't in it. Everything else still works. |
 

@@ -224,7 +224,7 @@ fun MoreSheet(ui: UiState, onDismiss: () -> Unit, onPickVehicle: () -> Unit, onI
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text("More", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 20.dp, bottom = 8.dp))
             ListRow(Icons.Rounded.DirectionsCar, "Choose the model line", ui.vehicle?.title ?: "${ui.packs.size} lines available", { onDismiss(); onPickVehicle() })
-            ListRow(Icons.Rounded.FolderOpen, "Import vehicle data", "The data folder and owis.keys you built on a PC", { onDismiss(); onImport() })
+            ListRow(Icons.Rounded.FolderOpen, "Import vehicle data", "From a link, a .zip, files or a folder", { onDismiss(); onImport() })
             ListRow(Icons.Rounded.History, "Play a recording", "Replay a saved session (.ptrace) without the car", { onDismiss(); onReplay() })
             ListRow(Icons.Rounded.Terminal, "Session log", if (ui.recording) "Recording this session" else "What OWIS said", { onDismiss(); onLog() })
             ListRow(Icons.Rounded.IosShare, "Share logs & recordings", "Send the saved session files off the phone", { onDismiss(); onShareLogs() })
@@ -236,6 +236,37 @@ fun MoreSheet(ui: UiState, onDismiss: () -> Unit, onPickVehicle: () -> Unit, onI
                 (if (ui.keyCount > 0) "coding keys: ${ui.keyCount}" else "no coding keys") + " · open source, MIT",
                 iconTint = MaterialTheme.colorScheme.onSurfaceVariant, iconBg = MaterialTheme.colorScheme.surfaceVariant, trailing = null)
             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))   // the root consumed the insets; keep the last button above the bar
+        }
+    }
+}
+
+/** Where the vehicle data comes from: a link, files (a .zip too) or a folder. One sheet, three big choices. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ImportSheet(busy: String?, clipboardLink: String?, onDismiss: () -> Unit, onLink: (String) -> Unit, onFiles: () -> Unit, onFolder: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = { if (busy == null) onDismiss() }, containerColor = MaterialTheme.colorScheme.surface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
+            Text("Import vehicle data", style = MaterialTheme.typography.headlineSmall)
+            Text("The packs (.json) and owis.keys — loose, in a folder or in a .zip. OWIS finds them by their content, so the file names don't matter.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+            var link by rememberSaveable { mutableStateOf(clipboardLink ?: "") }
+            OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = busy == null,
+                label = { Text("Download link") }, placeholder = { Text("https://… (.zip, .json, owis.keys)") }, shape = RoundedCornerShape(14.dp),
+                leadingIcon = { Icon(Icons.Rounded.Link, null) },
+                trailingIcon = { if (link.isNotEmpty() && busy == null) IconButton(onClick = { link = "" }) { Icon(Icons.Rounded.Close, "Clear") } },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+            Text("Google Drive, Dropbox, OneDrive and GitHub share links work too.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, bottom = 10.dp))
+            BigButton(if (busy != null) busy else "Download and import", if (busy != null) null else Icons.Rounded.CloudDownload,
+                { onLink(link) }, enabled = busy == null && link.isNotBlank())
+            if (busy != null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 10.dp))
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+            ListRow(Icons.Rounded.FileOpen, "Choose files", "A .zip, the .json packs and owis.keys — pick several at once",
+                { if (busy == null) onFiles() })
+            ListRow(Icons.Rounded.FolderOpen, "Choose a folder", "The folder with the packs (zips inside it work too)",
+                { if (busy == null) onFolder() })
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
     }
 }
