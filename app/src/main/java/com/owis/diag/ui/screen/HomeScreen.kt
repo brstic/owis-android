@@ -29,7 +29,8 @@ fun HomeScreen(
     ui: UiState,
     onConnection: () -> Unit, onCheck: () -> Unit, onOpenCheck: () -> Unit,
     onUnit: (Int, UnitTab?) -> Unit, onService: () -> Unit, onPickVehicle: () -> Unit, onMore: () -> Unit, onImport: () -> Unit,
-    onReadCar: () -> Unit = {},
+    onReadCar: () -> Unit = {}, onStop: () -> Unit = {},
+    pdk: com.owis.diag.data.PdkState = com.owis.diag.data.PdkState(), onPdk: () -> Unit = {},
 ) {
     val v = ui.vehicle
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
@@ -55,15 +56,15 @@ fun HomeScreen(
             }
             v == null -> item {
                 Panel {
-                    val reading = ui.busy && ui.status.startsWith("Reading")
                     EmptyState(if (ui.noCar) Icons.Rounded.PowerOff else Icons.Rounded.DirectionsCar,
-                        if (ui.noCar) "The adapter sees no car" else "Which Porsche is it?",
-                        if (ui.noCar) "${ui.adapterName.ifBlank { "The adapter" }} answers, but there is no car on its diagnostic socket. " +
-                            "Plug it into the car, turn the ignition on (engine off), then read the car."
+                        if (ui.findingCar) "Looking for the car…" else if (ui.noCar) noCarTitle(ui) else "Which Porsche is it?",
+                        if (ui.findingCar) "Reading the VIN. This takes a few seconds."
+                        else if (ui.noCar) noCarText(ui)
                         else "Connect the adapter and OWIS reads the car from its VIN — or pick the model line.") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (ui.link == Link.None) BigButton("Connect adapter", Icons.Rounded.Usb, onConnection, enabled = !ui.busy)
-                            else BigButton(if (reading) "Reading the VIN…" else "Read the car", Icons.Rounded.Refresh, onReadCar, enabled = !ui.busy)
+                            else if (ui.findingCar) BigButton("Stop", Icons.Rounded.Stop, onStop)
+                            else BigButton("Read the car", Icons.Rounded.Refresh, onReadCar, enabled = !ui.busy)
                             SoftButton("Choose from the list", Icons.Rounded.Search, onPickVehicle, Modifier.fillMaxWidth())
                         }
                     }
@@ -72,6 +73,15 @@ fun HomeScreen(
             else -> {
                 item { VehicleCard(ui, onPickVehicle) }
                 if (ui.link == Link.None) item { ConnectHint(onConnection) }
+                else if (ui.findingCar || ui.noCar) item {
+                    Panel {
+                        Text(if (ui.findingCar) "Looking for the car…" else noCarTitle(ui), style = MaterialTheme.typography.titleMedium)
+                        Text(if (ui.findingCar) "Reading the VIN. This takes a few seconds." else noCarText(ui), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+                        if (ui.findingCar) SoftButton("Stop", Icons.Rounded.Stop, onStop, Modifier.fillMaxWidth())
+                        else SoftButton("Read the car again", Icons.Rounded.Refresh, onReadCar, Modifier.fillMaxWidth())
+                    }
+                }
                 item {
                     val checking = ui.busy && ui.status.startsWith("Checking")
                     BigButton(if (checking) "Checking every unit…" else if (ui.scanAt > 0) "Check again" else "Check car",
@@ -88,6 +98,9 @@ fun HomeScreen(
                         QuickTile(Icons.Rounded.Handyman, "Service", "${ui.jobs.size} guided jobs", Modifier.weight(1f), enabled = ui.jobs.isNotEmpty(),
                             onClick = onService)
                     }
+                }
+                if (pdk.module >= 0) item {
+                    Panel(padding = 0.dp) { ListRow(Icons.Rounded.Engineering, "PDK gearbox", if (pdk.platform == 0) "Faults, shift rods, learned data, teach-in, backup" else "Faults and teach-in", onPdk) }
                 }
                 if (ui.modules.isNotEmpty()) {
                     item { SectionLabel("Control units in this car") }
@@ -110,6 +123,17 @@ fun HomeScreen(
             }
         }
     }
+}
+
+/** Why no car was found, from what the adapter measured: no supply = not plugged in, supply but silence = ignition or adapter. */
+fun noCarTitle(ui: UiState) = if (ui.noCarVolts in 0.0..7.9) "The adapter isn't in the car" else "The car doesn't answer"
+fun noCarText(ui: UiState): String {
+    val name = ui.adapterName.substringBefore(" · ").ifBlank { "The adapter" }
+    val v = String.format(java.util.Locale.US, "%.1f V", ui.noCarVolts)
+    if (ui.noCarVolts in 0.0..7.9) return "$name works, but measures only $v at the socket. Push it fully into the car's diagnostic socket, then read the car."
+    return (if (ui.noCarVolts >= 8) "$name has power from the car ($v), but no control unit answers. " else "$name works, but no control unit answers. ") +
+        "Turn the ignition on, push the adapter fully in, then read again. If another adapter works in this car, this one is faulty.\n" +
+        "On a 996, 997 or early Cayenne (9PA) choose the model from the list: they don't give the VIN this way."
 }
 
 /** "Panamera (970) 2010-2016" -> "Panamera (970)" and "2010–2016". */

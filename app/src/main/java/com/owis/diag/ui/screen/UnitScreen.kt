@@ -41,7 +41,8 @@ enum class UnitTab(val label: String, val icon: ImageVector) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UnitScreen(ui: UiState, vm: MainViewModel, initial: UnitTab?, onBack: () -> Unit, onConnect: () -> Unit, onShareCsv: () -> Unit) {
+fun UnitScreen(ui: UiState, vm: MainViewModel, initial: UnitTab?, onBack: () -> Unit, onConnect: () -> Unit, onShareCsv: () -> Unit,
+               onPdk: (() -> Unit)? = null) {
     val m = ui.modules.firstOrNull { it.index == ui.unitIndex }
     val name = Names.system(m?.name ?: ui.unit?.name ?: "Control unit")
     val tabs = buildList {
@@ -61,6 +62,9 @@ fun UnitScreen(ui: UiState, vm: MainViewModel, initial: UnitTab?, onBack: () -> 
 
     Column(Modifier.fillMaxSize()) {
         TopBar(name.name, name.hint, onBack = { if (ui.liveOn || ui.busy) vm.stop(); onBack() })
+        if (onPdk != null) Panel(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), padding = 0.dp) {
+            ListRow(Icons.Rounded.Engineering, "PDK specialist", "Shift rods, learned data, freeze frames, teach-in with every condition", { if (ui.liveOn) vm.stop(); onPdk() })
+        }
         val tabStyle = MaterialTheme.typography.titleSmall
         val measurer = androidx.compose.ui.text.rememberTextMeasurer()
         val density = androidx.compose.ui.platform.LocalDensity.current

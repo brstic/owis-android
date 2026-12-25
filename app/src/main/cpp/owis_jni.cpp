@@ -12,6 +12,8 @@
 #include "engine/trace.h"
 #include "op2_bus.h"
 #include "elm_bus.h"
+#include "pdk/pdk.h"
+#include "pdk/pdk_sim.h"
 
 using namespace pt;
 
@@ -30,6 +32,10 @@ static std::unique_ptr<ReplayBus> g_replay;
 static std::map<std::string, pk::Job> g_jobUse;
 static std::unique_ptr<ElmBus> g_elm;
 static std::unique_ptr<sim::SimBus> g_sim;     // demo mode: the simulated car
+static std::unique_ptr<pdk::SimTcu> g_pdkSim;   // ... and its gearbox control unit for the PDK screen
+static bool g_pdkRejected = false;              // the PDK refused the key: not sent again on this connection
+static std::atomic<int> g_pdkMark{0};
+static jmethodID m_onPdk = nullptr;
 static TraceWriter g_rec; static bool g_recording = false;
 // Demo mode: the simulated car unlocks only with its made-up test keys (sim::demoKey). While it runs, the real keys
 // are put aside and every algorithm answers with the demo formula; they come back when the demo ends.
@@ -115,7 +121,7 @@ static void dropBuses() {
     g_jobUse.clear(); g_en.stop = false;     // the Stop that ended the old connection is spent
     g_en.forgetVersions();                  // another car or adapter: find the fitted unit versions again
     if (g_recording) { g_rec.close(); g_recording = false; }
-    g_replay.reset(); g_sim.reset(); useDemoKeys(false);
+    g_replay.reset(); g_sim.reset(); g_pdkSim.reset(); g_pdkRejected = false; useDemoKeys(false);
     if (g_elm) { g_elm->close(); g_elm.reset(); }
     if (g_op2) { g_op2->close(); g_op2.reset(); }
 }
@@ -190,6 +196,7 @@ JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeRegister(JNIEnv *e, jclas
     m_onLog = e->GetMethodID(cc, "onLog", "(Ljava/lang/String;)V");
     m_onOut = e->GetMethodID(cc, "onOut", "(Ljava/lang/String;)V");
     m_onLive = e->GetMethodID(cc, "onLive", "(Ljava/lang/String;[F[Ljava/lang/String;)V");
+    m_onPdk = e->GetMethodID(cc, "onPdk", "(Ljava/lang/String;)V");
     wireCallbacks();
 }
 
@@ -258,6 +265,9 @@ JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeUseSimulator(JNIEnv *
 }
 // True when the last VIN search found that the adapter sees no vehicle bus (powered, but not on a car / ignition off).
 JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeNoBus(JNIEnv *, jclass) { return bus() && bus()->noBus ? JNI_TRUE : JNI_FALSE; }
+// The voltage the ELM327 saw at the socket during the last VIN search; -1 when unknown.
+JNIEXPORT jdouble JNICALL Java_com_owis_diag_Native_nativeVolts(JNIEnv *, jclass) { return g_elm ? g_elm->volts : -1; }
+JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeStopped(JNIEnv *, jclass) { return g_en.stop ? JNI_TRUE : JNI_FALSE; }
 JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeIsStn(JNIEnv *, jclass) { return g_elm && g_elm->isStn() ? JNI_TRUE : JNI_FALSE; }
 
 JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeLoadPack(JNIEnv *e, jclass, jstring path) {
@@ -268,7 +278,17 @@ JNIEXPORT jboolean JNICALL Java_com_owis_diag_Native_nativeLoadPack(JNIEnv *e, j
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeDetect(JNIEnv *e, jclass) {
     if (!bus()) return toJ(e, "{}");
     g_en.stop = false;                       // a Stop / Disconnect earlier must not cut the next VIN search short
-    std::string how; int k = g_en.detectVehicle(*bus(), g_packs, how);
+    std::string how;
+    if (g_elm && bus() == g_elm.get()) { g_elm->aborted = [] { return g_en.stop.load(); }; g_elm->beginSearch(); }
+    int k = g_en.detectVehicle(*bus(), g_packs, how);
+    if (g_elm && bus() == g_elm.get()) {
+        g_elm->endSearch();
+        if (g_en.stop) how = "search stopped";
+        else if (k < 0 && g_elm->noBus) {
+            char v[48] = ""; if (g_elm->volts >= 0) snprintf(v, sizeof v, " (%.1f V at the socket)", g_elm->volts);
+            how = std::string("no answer from the car") + v + ": ignition off, adapter not fully plugged in, an older car without CAN diagnosis, or a faulty adapter";
+        }
+    }
     cbLog(how);
     if (k < 0 || k >= (int)g_packs.size()) return toJ(e, "{}");
     g_jobUse.clear(); std::string err; g_en.loadPack(g_packs[k].path, err);
@@ -421,6 +441,51 @@ JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeLive(JNIEnv *e, jclass, j
     g_en.stop = false; g_en.runLive(*bus(), mi, s, {}, rounds);
 }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativeStop(JNIEnv *, jclass) { g_en.stop = true; }
+
+// ---- PDK 3000 specialist functions (pdk/pdk.h) ----
+// The loaded vehicle's KWP2000 PDK: its module index and platform (0 = 970 PDK 3000, 1 = 991 / 981 / 718, 2 = 918), or -1.
+static int pdkModule(int &platform) {
+    if (!g_en.packOk) return -1;
+    const std::string &id = g_en.pack.platform; platform = id == "G1" ? 0 : id == "9x1" || id == "CS1" ? 1 : id == "918S" ? 2 : -1;
+    if (platform < 0) return -1;
+    for (size_t i = 0; i < g_en.pack.mods.size(); i++) if (g_en.pack.mods[i].key == "Getriebesteuerung_PDK" && !g_en.pack.mods[i].ids.empty()) return (int)i;
+    return -1;
+}
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativePdkInfo(JNIEnv *e, jclass) {
+    int pl = -1, mi = pdkModule(pl);
+    return toJ(e, "{\"module\":" + std::to_string(mi) + ",\"platform\":" + std::to_string(mi < 0 ? -1 : pl) + ",\"key\":" + (pdk::Tool::haveKey() ? "true" : "false") +
+        ",\"elm\":" + (g_elm && bus() == g_elm.get() ? "true" : "false") + ",\"demo\":" + (g_sim ? "true" : "false") + "}");
+}
+JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativePdkMark(JNIEnv *, jclass) { g_pdkMark++; }
+// One specialist job: diagnose | clear | learned | live <rounds, 0 = until Stop> | teach all/rods/hydraulics/clutches |
+// valve 0..9 | donor | backup | analyze <file>. Returns JSON {ok, error, …}; progress goes to NativeCallbacks.onPdk.
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativePdk(JNIEnv *e, jclass, jstring jcmd, jstring jarg, jstring jdir) {
+    std::string cmd = jToStr(e, jcmd), arg = jToStr(e, jarg); int pl = 0, mi = pdkModule(pl); bool offline = cmd == "analyze";
+    auto err = [&](const std::string &s) { return toJ(e, "{\"ok\":false,\"error\":" + q(s) + "}"); };
+    pdk::SimTcu none; pt::Bus *b = &none;
+    if (!offline) {
+        if (!bus()) return err("Not connected to a car.");
+        if (mi < 0) return err("The loaded vehicle has no PDK that OWIS knows in detail (Panamera 970, 911 991, 981, 718, 918).");
+        if (g_replay) return err("Not available while a recording is played.");
+        b = bus();
+        if (g_sim) { if (!g_pdkSim) { g_pdkSim.reset(new pdk::SimTcu()); g_pdkSim->animate = true; } b = g_pdkSim.get(); }
+        else if (!b->target(g_en.pack.mods[mi].ids[0].first, g_en.pack.mods[mi].ids[0].second, LINK_CAN)) return err("The adapter could not address the gearbox control unit.");
+    }
+    pdk::Tool t(*b, offline ? 0 : pl); t.dir = jToStr(e, jdir); t.elm = g_elm && b == g_elm.get() && !g_elm->isStn(); t.keyRejected = &g_pdkRejected; t.mark = &g_pdkMark;
+    t.stopped = [] { return g_en.stop.load(); }; t.onText = [](const std::string &s) { cbLog("[PDK] " + s); };
+    t.onEvent = [](const std::string &s) { JNIEnv *v = env(); jstring j = toJ(v, s); v->CallVoidMethod(g_cb, m_onPdk, j); v->DeleteLocalRef(j); };
+    g_en.stop = false; g_pdkMark = 0; std::string r;
+    if (cmd == "diagnose") r = t.diagnose(); else if (cmd == "clear") r = t.clear(); else if (cmd == "learned") r = t.learned(); else if (cmd == "live") r = t.live(atoi(arg.c_str()));
+    else if (cmd == "teach") r = arg == "rods" ? t.teach(TEACH_LID_RODS) : arg == "hydraulics" ? t.teach(TEACH_LID_HYDR) : arg == "clutches" ? t.teach(TEACH_LID_CLUTCH) : t.teachAll();
+    else if (cmd == "valve") { if (g_sim) { g_pdkSim->rpm = 0; } r = t.valve(arg.empty() ? -1 : atoi(arg.c_str())); if (g_sim) g_pdkSim->rpm = 700; }
+    else if (cmd == "donor" || cmd == "backup") { if (g_sim) return err("Not in demo mode: there is no real control unit to back up."); r = t.backup(cmd == "backup"); }
+    else if (offline) {
+        FILE *f = fopen(arg.c_str(), "rb"); if (!f) return err("The file could not be opened.");
+        pdk::Bytes d; uint8_t buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0 && d.size() < 4u << 20) d.insert(d.end(), buf, buf + n); fclose(f);
+        size_t sl = arg.find_last_of('/'); r = t.analyze(d, sl == std::string::npos ? arg : arg.substr(sl + 1));
+    } else return err("Unknown PDK function.");
+    return toJ(e, r);
+}
 
 // The plain-language safety note for a function that moves or changes something ("" when none applies).
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativeSafetyNote(JNIEnv *e, jclass, jint mi, jint entry) {

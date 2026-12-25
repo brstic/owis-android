@@ -38,6 +38,13 @@ public:
     bool fcUserBroken = false;                 // test option: a "v1.5" clone that says OK to ATFCSM1 but then sends no
                                                // flow control: multi-frame answers stop after the first frame
     int fcsm = 0;
+    int deadAfter = -1;                        // test option: no car on the bus. This many requests end in NO DATA, then CAN ERROR
+                                               // (seen on an "ELM327 v2.1" clone, 2026-12-24); 999 = always NO DATA
+    bool hang = false;                         // test option: requests never finish until another character interrupts them
+    std::string supply = "12.4V", name = "ELM327 v1.5";   // ATRV; how the adapter names itself
+    bool garbledAti = false;                   // test option: ATI answers ".." first (same clone)
+    int requests = 0;                          // vehicle requests seen
+    std::vector<uint32_t> asked;               // ... and the addresses they went to
     std::function<uint32_t(uint32_t)> replyId;   // without ATCRA a real adapter shows every answer: the id the unit answers on
 
     explicit ElmEmu(Bus &v) : veh(v) {}
@@ -46,6 +53,7 @@ public:
     int write(const uint8_t *d, int n) {
         for (int i = 0; i < n; i++) {
             char c = (char)d[i];
+            if (hanging) { hanging = false; out += "STOPPED\r\r>"; continue; }
             if (c == '\r') { std::string line = in; in.clear(); handle(line); }
             else if (c != '\n') in += c;
         }
@@ -57,6 +65,7 @@ public:
     }
 
 private:
+    bool hanging = false;
     void reply(const std::string &line, const std::string &text) {
         if (echo) out += line + "\r";
         out += text + "\r\r>";
@@ -82,6 +91,9 @@ private:
         if (l.size() % 2) return reply(raw, "?");
         std::vector<uint8_t> rq; for (size_t i = 0; i < l.size(); i += 2) rq.push_back((uint8_t)strtol(l.substr(i, 2).c_str(), nullptr, 16));
         bool can = proto >= 6 && proto <= 9, kline = proto == 4 || proto == 5;
+        requests++; asked.push_back(proto == 7 || proto == 9 ? (cp << 24 | sh) : sh);
+        if (hang) { hanging = true; return; }
+        if (deadAfter >= 0) return reply(raw, requests > deadAfter && deadAfter != 999 ? "CAN ERROR" : "NO DATA");
         if (!can && !kline) return reply(raw, "NO DATA");
         if (can && rq.size() > 7 && !longOk) return reply(raw, "?");
         if (can) {
@@ -115,8 +127,9 @@ private:
     void at(const std::string &raw, const std::string &c) {
         auto arg = [&](size_t n) { return c.substr(n); };
         if (c.rfind("FCSM", 0) == 0 && !clone) { fcsm = (int)strtol(arg(4).c_str(), nullptr, 10); return reply(raw, "OK"); }
-        if (c == "Z") { echo = true; spaces = true; headers = false; proto = 0; fcsm = 0; return reply(raw, "\rELM327 v1.5"); }
-        if (c == "I") return reply(raw, "ELM327 v1.5");
+        if (c == "Z") { echo = true; spaces = true; headers = false; proto = 0; fcsm = 0; return reply(raw, "\r" + name); }
+        if (c == "I") return reply(raw, (garbledAti ? "..\r" : "") + name);
+        if (c == "RV") return reply(raw, supply);
         if (c == "E0" || c == "E1") { echo = c == "E1"; return reply(raw, "OK"); }
         if (c == "S0" || c == "S1") { if (!ignoreSpacesOff) spaces = c == "S1"; return reply(raw, "OK"); }
         if (c == "H0" || c == "H1") { headers = c == "H1"; return reply(raw, "OK"); }

@@ -43,12 +43,31 @@ public:
     explicit ElmBus(const UsbPipe &pipe) : io(pipe) {}
     const std::string &adapterVersion() const { return version; }
 
+    // ---- looking for the car ---------------------------------------------------------------------------------------
+    // While the VIN is searched nothing may hang: requests get a short limit, Stop ends the one that is running, and
+    // when the first units stay silent the others on the same bus are not asked one by one. Every model line that gives
+    // its VIN on CAN has all five 11-bit addresses of the search, so three silent ones mean the bus is silent.
+    std::function<bool()> aborted;                         // Stop was pressed (only looked at during a search)
+    bool heard = false;                                    // some unit answered since beginSearch()
+    double volts = -1;                                     // supply voltage at the socket (ATRV); -1 = the adapter can't tell
+    void beginSearch() { searching = true; heard = false; silent11 = 0; busWarned = false; noBus = false; volts = readVolts(); }
+    void endSearch() { if (!heard && !stopped()) noBus = true; searching = false; }
+    unsigned searchMs = 2000;                              // longest wait for one answer during a search
+    double readVolts() {
+        std::string r = cmd("ATRV", 1000), n;               // "12.4V"
+        for (char c : r) { if (isdigit((unsigned char)c) || (c == '.' && !n.empty() && n.find('.') == std::string::npos)) n += c; else if (!n.empty()) break; }
+        double v = n.empty() || r.find('?') != std::string::npos ? -1 : atof(n.c_str());
+        return v > 40 ? -1 : v;                             // some clones answer with something else
+    }
+
     // Send one command, return everything up to the ">" prompt (without it), CR/LF kept as '\n'.
     std::string cmd(const std::string &c, unsigned tmo = 1500) {
         std::string w = c + "\r";
         if (io.write((const uint8_t *)w.data(), (int)w.size()) < (int)w.size()) { error("[ELM] write failed"); return "?"; }
         std::string out; uint8_t buf[256]; uint32_t t0 = nowMs();
+        if (searching) tmo = std::min(tmo, searchMs);
         while (nowMs() - t0 < tmo) {
+            if (stopped()) { interrupt(); return "?"; }
             int n = io.read(buf, sizeof buf, 100);
             if (n < 0) { error("[ELM] connection lost"); return "?"; }
             for (int i = 0; i < n; i++) {
@@ -60,6 +79,7 @@ public:
             if (n > 0) t0 = nowMs() - std::min<uint32_t>(nowMs() - t0, tmo / 2);   // data still coming: allow more time
         }
         if (trace) trace("ELM " + c + " -> (timeout) " + flat(out));
+        if (searching) interrupt();                         // still busy with it: the next command must not be mixed in
         return out + "\nTIMEOUT";
     }
     static std::string flat(const std::string &s) { std::string o; for (char c : s) o += c == '\n' ? '|' : c; return o; }
@@ -79,9 +99,8 @@ public:
             }
         }
         for (const char *c : {"ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATCAF1"}) ok(c);
-        version = cmd("ATI");
-        while (!version.empty() && (version.back() == '\n' || version.back() == ' ')) version.pop_back();
-        while (!version.empty() && version.front() == '\n') version.erase(version.begin());
+        version = nameLine(cmd("ATI"));
+        if (version.empty()) version = nameLine(r);         // some clones garble ATI but name themselves after the reset
         std::string s = up(cmd("STI", 1000));               // OBDLink / STN answers with its firmware
         stn = s.find("STN") != std::string::npos || s.find("OBDLINK") != std::string::npos;
         if (stn) version += " (" + flatTrim(s) + ")";
@@ -92,6 +111,7 @@ public:
 
     bool target(uint32_t tx, uint32_t rx, int linkKind = LINK_CAN) override {
         Bus::target(tx, rx, linkKind);
+        if (searching && (stopped() || (!heard && silent11 >= 3 && linkKind == LINK_CAN && tx <= 0x7FF))) return false;
         if (tx == curTx && rx == curRx && linkKind == curKind && true) return true;
         if (linkKind == LINK_TP20) {
             if (!tpWarned) { tpWarned = true;
@@ -131,6 +151,7 @@ public:
             // The adapter refused the protocol or header: it is NOT aimed at this unit, so nothing may be sent as if it
             // were (requests would reach the previous unit). Forget the setup and try once more, else fail.
             curTx = curRx = 0xFFFFFFFF; proto = -1;
+            if (stopped()) return false;
             if (!retrying) { retrying = true; bool again = target(tx, rx, linkKind); retrying = false; return again; }
             error("[ELM] the adapter refused a setup command (is it a full ELM327 v1.4 or newer?)");
             return false;
@@ -138,7 +159,27 @@ public:
         curTx = tx; curRx = rx; curKind = linkKind;
         return true;                                        // a silent unit is "no answer", not an adapter fault
     }
-    bool retrying = false;
+    bool retrying = false, searching = false; int silent11 = 0;
+    bool stopped() const { return searching && aborted && aborted(); }
+    // Any character ends the request the adapter is busy with ("STOPPED"); then wait for its prompt so the next command
+    // is not taken for part of this one. A space is ignored when the adapter was idle after all.
+    void interrupt() {
+        const uint8_t sp = ' '; io.write(&sp, 1);
+        uint8_t buf[256]; uint32_t t0 = nowMs();
+        while (nowMs() - t0 < 700) { int n = io.read(buf, sizeof buf, 100); if (n < 0) return; for (int i = 0; i < n; i++) if (buf[i] == '>') return; }
+    }
+    // The line in which the adapter names itself ("ELM327 v1.5"), without echo or garbage around it.
+    static std::string nameLine(const std::string &text) {
+        std::string cur;
+        for (char c : text + "\n") {
+            if (c != '\n') { cur += c; continue; }
+            std::string u = up(cur); size_t a = std::string::npos;
+            for (const char *k : {"ELM", "STN", "OBD", "VLINK"}) a = std::min(a, u.find(k));
+            if (a != std::string::npos) { std::string s = cur.substr(a); while (!s.empty() && s.back() == ' ') s.pop_back(); return s; }
+            cur.clear();
+        }
+        return "";
+    }
 
     // OBD-style pair: the adapter's automatic flow control addresses it right (rx - 8, or 29-bit with swapped bytes).
     static bool standardPair(uint32_t tx, uint32_t rx, bool ext) {
@@ -159,7 +200,10 @@ public:
             parse(cmd("STPX h:" + hdr + ",d:" + line + ",r:1", 9000));   // STN: segmented send of any length
             return true;
         }
-        parse(cmd(line, 9000));                             // newer adapters wait through "response pending" themselves
+        std::string answer = cmd(line, 9000);                // newer adapters wait through "response pending" themselves
+        if (stopped()) return false;
+        parse(answer);
+        if (searching) { if (!q.empty()) heard = true; else if (kind == LINK_CAN && txId <= 0x7FF) silent11++; }
         waitPending(p[0]);
         return true;
     }

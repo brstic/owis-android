@@ -139,6 +139,12 @@ The engine is unchanged; the Android-specific parts are small and self-contained
 
 K-line (996 / 986 / 955) is not available over the OpenPort 2.0 yet; an ELM327 / vLinker does the K-line init itself.
 
+## PDK gearbox specialist
+
+For the Panamera 970's PDK 3000 OWIS has its own screen: faults with repair hints and decoded freeze frames, live
+shift-rod sensors, learned data, guided teach-in with every start condition, valve test, read-only backup and
+analysis of dumps. Faults and teach-in also on the 911 991, 981, 718 and 918. See [docs/PDK.md](docs/PDK.md).
+
 ## AI access (MCP)
 
 Turn on **⋮ → AI access** and an AI on the same Wi-Fi can use OWIS: check the car, read faults and live values,

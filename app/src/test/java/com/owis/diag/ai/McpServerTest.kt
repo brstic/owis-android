@@ -71,7 +71,7 @@ class McpServerTest {
         val tools = rpc("tools/list").getJSONObject("result").getJSONArray("tools")
         val names = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }
         for (n in listOf("status", "connect", "full_scan", "read_unit", "clear_faults", "list_functions", "read_values", "sample_live",
-                "run_function", "list_service_jobs", "run_service_job", "get_log", "owis_guide", "import_vehicle_data"))
+                "run_function", "pdk_diagnose", "pdk_learned_data", "pdk_live", "pdk_teach_in", "pdk_valve_test", "pdk_backup", "list_service_jobs", "run_service_job", "get_log", "owis_guide", "import_vehicle_data"))
             assertTrue("missing $n", n in names)
         val run = (0 until tools.length()).map { tools.getJSONObject(it) }.first { it.getString("name") == "run_function" }
         assertEquals("object", run.getJSONObject("inputSchema").getString("type"))

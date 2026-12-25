@@ -48,6 +48,7 @@ sealed interface Route {
     data object Check : Route
     data class Unit(val index: Int, val tab: UnitTab?) : Route
     data object Service : Route
+    data object Pdk : Route
     data object Log : Route
     data object Vehicles : Route
 }
@@ -219,6 +220,7 @@ class MainActivity : ComponentActivity() {
             var showConnect by remember { mutableStateOf(false) }
             var showMore by remember { mutableStateOf(false) }
             var showAi by remember { mutableStateOf(false) }
+            val pdkState by vm.pdk.collectAsStateWithLifecycle()
             val aiAsk by vm.aiAsk.collectAsStateWithLifecycle()
             val aiState by com.owis.diag.ai.AiHub.state.collectAsStateWithLifecycle()
             val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -227,6 +229,7 @@ class MainActivity : ComponentActivity() {
             var showImport by remember { mutableStateOf(false) }
             val openImport = { showImport = true }
             val replayer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) replaySession(uri) }
+            val dumpPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) openPdkDump(uri) }
             val push: (Route) -> Unit = { stack.add(it) }
             val pop: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
             BackHandler(enabled = stack.size > 1) { pop() }
@@ -242,10 +245,14 @@ class MainActivity : ComponentActivity() {
                                 onConnection = { if (hasBtPermission()) refreshPaired(); showConnect = true },
                                 onCheck = { vm.check(); push(Route.Check) }, onOpenCheck = { push(Route.Check) },
                                 onUnit = openUnit, onService = { push(Route.Service) }, onPickVehicle = { push(Route.Vehicles) },
-                                onMore = { showMore = true }, onImport = openImport, onReadCar = { vm.readCarAgain() })
+                                onMore = { showMore = true }, onImport = openImport, onReadCar = { vm.readCarAgain() }, onStop = { vm.stop() },
+                                pdk = pdkState, onPdk = { push(Route.Pdk) })
                             Route.Check -> CheckScreen(ui, vm, onBack = pop, onUnit = { openUnit(it, null) }, onShareReport = { shareReport(ui.reportHtml) })
-                            is Route.Unit -> UnitScreen(ui, vm, r.tab, onBack = pop, onConnect = { showConnect = true }, onShareCsv = ::shareCsv)
+                            is Route.Unit -> UnitScreen(ui, vm, r.tab, onBack = pop, onConnect = { showConnect = true }, onShareCsv = ::shareCsv,
+                                onPdk = if (r.index == pdkState.module) ({ push(Route.Pdk) }) else null)
                             Route.Service -> ServiceScreen(ui, vm, onBack = pop, onConnect = { showConnect = true })
+                            Route.Pdk -> com.owis.diag.ui.screen.PdkScreen(ui, vm, onBack = pop, onConnect = { showConnect = true }, onShare = { shareFiles(it.map(::File).filter { f -> f.exists() }, "Share PDK files") },
+                                onOpenDump = { dumpPicker.launch(arrayOf("*/*")) })
                             Route.Log -> LogScreen(ui, onBack = pop, onShareLogs = ::shareLogs)
                             Route.Vehicles -> VehiclePickerScreen(ui, onBack = pop, onPick = { vm.pickVehicle(it); pop() }, onImport = openImport)
                         }
@@ -372,6 +379,15 @@ class MainActivity : ComponentActivity() {
     private fun shareLogs() {
         val files = vm.sessionFiles().take(20)
         if (files.isEmpty()) toast("No logs yet — connect to the car first") else shareFiles(files, "Share logs & recordings")
+    }
+    /** A gearbox dump picked by the user (EEPROM, learned data or flash): copied to the cache, then analysed. */
+    private fun openPdkDump(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val name = (DocumentFile.fromSingleUri(this@MainActivity, uri)?.name ?: "dump.bin").replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            val f = File(cacheDir, "pdk_$name")
+            val ok = runCatching { contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o) } } != null }.getOrDefault(false)
+            runOnUiThread { if (ok) vm.pdk("analyze", f.absolutePath, "Analysing ${name}…") else toast("The file could not be opened") }
+        }
     }
     private fun shareCsv() { vm.exportLiveCsv()?.let { shareFiles(listOf(it), "Share live data") } ?: toast("No live data recorded yet") }
 

@@ -36,6 +36,8 @@ data class AdapterPrefs(val kind: AdapterKind = AdapterKind.OpenPort, val btAddr
 
 data class UiState(
     val noCar: Boolean = false,                        // adapter answers but sees no vehicle bus
+    val noCarVolts: Double = -1.0,                     // what the ELM327 measured at the socket then (-1 = unknown)
+    val findingCar: Boolean = false,                   // the VIN search is running (it can be stopped)
     val dataReady: Boolean = false,
     val keyCount: Int = 0,
     val packs: List<PackInfo> = emptyList(),
@@ -106,6 +108,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 synchronized(csvRows) { csvRows.add(row.toString()) }
             }
         },
+        pdk = { json -> onPdkEvent(json) },
     )
 
     init {
@@ -212,10 +215,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Runs on the worker: read the VIN and load the car's data. */
     private fun detectCar() {
-        _ui.update { it.copy(status = "Reading the VIN…", noCar = false) }
-        val v = Parse.vehicle(Native.nativeDetect())
-        if (v != null) { _ui.update { it.copy(vehicle = v, status = v.title, noCar = false) }; loadVehicle() }
-        else if (Native.nativeNoBus()) _ui.update { it.copy(noCar = true, status = "Adapter OK — no car on the diagnostic socket") }
+        _ui.update { it.copy(status = "Reading the VIN…", noCar = false, findingCar = true) }
+        val v = try { Parse.vehicle(Native.nativeDetect()) } finally { _ui.update { it.copy(findingCar = false) } }
+        if (v == null && Native.nativeStopped()) _ui.update { it.copy(status = "Stopped — choose your vehicle, or read the car again") }
+        else if (v != null) { _ui.update { it.copy(vehicle = v, status = v.title, noCar = false) }; loadVehicle() }
+        else if (Native.nativeNoBus()) _ui.update { it.copy(noCar = true, noCarVolts = Native.nativeVolts(), status = "No answer from the car") }
         else _ui.update { it.copy(noCar = false, status = "Connected — choose your vehicle") }
     }
 
@@ -238,6 +242,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val mods = Parse.modules(Native.nativeModules())
         val jobs = Parse.jobs(Native.nativeJobs())
         _ui.update { it.copy(modules = mods, jobs = jobs) }
+        refreshPdk()
     }
 
     /** Choose the vehicle line by hand (no VIN, or for browsing without a car). */
@@ -265,7 +270,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun disconnect() {
         Native.nativeStop()
         viewModelScope.launch(worker) {
-            Native.nativeDisconnect(); usb.close(); logFile = null
+            Native.nativeDisconnect(); usb.close(); logFile = null; refreshPdk(keep = true)
             elmLink?.close(); elmLink = null; Native.nativeSetLink(null)
             _ui.update { it.copy(link = Link.None, recording = false, liveOn = false, status = "", adapterName = "", noCar = false) }
         }
@@ -353,6 +358,56 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         return f
     }
+
+    // ---- PDK 3000 specialist functions -----------------------------------------------------------------------------
+    private val _pdk = MutableStateFlow(PdkState())
+    val pdk = _pdk.asStateFlow()
+    /** Live samples the AI asked for (filled on the worker while its call runs). */
+    @Volatile var pdkSamples: org.json.JSONArray? = null
+    fun pdkDir(): File = File(getApplication<Application>().getExternalFilesDir(null), "pdk").apply { mkdirs() }
+    /** On the worker: does the loaded car have a PDK known in detail? Results of another car are dropped. */
+    private fun refreshPdk(keep: Boolean = false) {
+        val o = runCatching { org.json.JSONObject(Native.nativePdkInfo()) }.getOrNull() ?: return
+        _pdk.value = if (keep) _pdk.value.copy(key = o.optBoolean("key"), elm = o.optBoolean("elm"), demo = o.optBoolean("demo"), job = null, live = null) else PdkState(module = o.optInt("module", -1), platform = o.optInt("platform", -1), key = o.optBoolean("key"), elm = o.optBoolean("elm"), demo = o.optBoolean("demo"),
+            ignitionOff = _pdk.value.ignitionOff)
+    }
+    private fun onPdkEvent(json: String) {
+        val o = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
+        o.optJSONObject("live")?.let { l ->
+            val s = PdkParse.live(l); pdkSamples?.put(l)
+            _pdk.update { st -> st.copy(live = s, history = (0 until 4).map { r -> ((st.history.getOrNull(r) ?: emptyList()) + (s.pos.getOrElse(r) { 0.0 }).toFloat()).takeLast(150) }) }
+            return
+        }
+        if (o.has("progress")) _pdk.update { it.copy(progress = (o.optDouble("progress") / 100).toFloat(), progressText = o.optString("what")) }
+        if (o.has("teach")) _pdk.update { it.copy(progressText = "${o.optString("teach")}: ${o.optString("status")}, ${o.optInt("seconds")} s" +
+            o.optString("values").let { v -> if (v.isBlank()) "" else "\n$v" }) }
+    }
+    /** One specialist job on the worker; the screen follows it. The AI runs its jobs through here too. */
+    fun pdkRun(cmd: String, arg: String = ""): org.json.JSONObject {
+        _pdk.update { it.copy(job = cmd, progress = null, progressText = "", error = null, result = null, live = if (cmd == "live") null else it.live,
+            history = if (cmd == "live") emptyList() else it.history, ranges = if (cmd == "live") emptyList() else it.ranges, teach = if (cmd == "teach") null else it.teach) }
+        val o = try { org.json.JSONObject(Native.nativePdk(cmd, arg, pdkDir().absolutePath)) }
+            catch (e: Exception) { org.json.JSONObject().put("ok", false).put("error", e.message ?: "failed") }
+        val ok = o.optBoolean("ok"); val learned = PdkParse.learned(o) ?: PdkParse.learned(o.optJSONObject("learned"))
+        _pdk.update { st -> st.copy(job = null, progress = null, progressText = "", error = if (ok) null else o.optString("error"),
+            faults = when { !ok -> st.faults; cmd == "diagnose" -> PdkParse.faults(o); cmd == "clear" -> emptyList(); else -> st.faults },
+            ident = if (ok && cmd == "diagnose") o.optString("ident") else st.ident, learned = learned ?: st.learned,
+            ranges = if (ok && cmd == "live") PdkParse.ranges(o) else st.ranges, teach = if (cmd == "teach") PdkParse.teach(o) else st.teach,
+            ignitionOff = o.optBoolean("ignition_off") || (st.ignitionOff && !ok), files = PdkParse.files(o).ifEmpty { st.files },
+            result = if (!ok) null else when (cmd) {
+                "clear" -> "Fault memory cleared"
+                "live" -> "${o.optInt("samples")} samples recorded" + if (o.optInt("sensor_faults") > 0) ", ${o.optInt("sensor_faults")} with a sensor out of range" else ""
+                "teach" -> "Teach-in finished. Ignition off and on, then diagnose again."
+                "valve" -> "${o.optString("valve")}: ${o.optString("status")}"
+                "donor", "backup" -> (o.optString("warning") + " Saved ${PdkParse.files(o).size} file(s).").trim()
+                "analyze" -> if (learned != null) null else "Flash: software ${o.optString("sw")}, block 0x13: ${o.optString("block13")}"
+                else -> null }) }
+        return o
+    }
+    fun pdk(cmd: String, arg: String = "", title: String) = io(title) { pdkRun(cmd, arg) }
+    fun pdkMark() = Native.nativePdkMark()
+    fun pdkIgnitionDone() = _pdk.update { it.copy(ignitionOff = false) }
+    fun pdkClearMessage() = _pdk.update { it.copy(error = null, result = null) }
 
     // ---- guided jobs ---------------------------------------------------------------------------------------------
     fun loadJobInputs(job: Job, then: (List<InputDef>) -> Unit) {

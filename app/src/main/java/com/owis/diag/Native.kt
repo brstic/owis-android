@@ -16,6 +16,10 @@ object Native {
     /** Talk to an ELM327 over the link; its version text, or "" when nothing answered. */
     external fun nativeConnectElm(): String
     external fun nativeNoBus(): Boolean
+    /** Volts the ELM327 saw at the socket during the last VIN search; -1 when unknown. */
+    external fun nativeVolts(): Double
+    /** The last operation was ended with nativeStop. */
+    external fun nativeStopped(): Boolean
     external fun nativeIsStn(): Boolean
     /** Demo mode: a simulated car answers. */
     external fun nativeUseSimulator(): Boolean
@@ -38,6 +42,12 @@ object Native {
     external fun nativeJobs(): String
     external fun nativeJobInputs(id: String): String
     external fun nativeRunJob(id: String, nums: DoubleArray?, texts: Array<String>?): Boolean
+    /** PDK 3000 specialist functions: {module, platform, key, elm, demo}; module -1 when the car has no PDK known in detail. */
+    external fun nativePdkInfo(): String
+    /** One specialist job (see owis_jni.cpp); JSON result, progress through NativeCallbacks.onPdk. */
+    external fun nativePdk(cmd: String, arg: String, dir: String): String
+    /** MARK while the live recording runs (any thread). */
+    external fun nativePdkMark()
     external fun nativeVin(): String
     external fun nativeReportHtml(): String
     external fun nativeSetRedactVin(on: Boolean)

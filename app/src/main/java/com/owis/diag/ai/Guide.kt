@@ -54,6 +54,15 @@ PIWIS maintenance procedures: service interval reset, brake bleeding, calibratio
 **note** with its conditions and safety points — read it out to the person before `run_service_job`. Some ask for
 values (`service_job_inputs`).
 
+## PDK gearbox (Panamera 970 PDK 3000; faults and teach-in also on 991, 981, 718, 918)
+For anything about the PDK prefer the **pdk_** tools over the generic ones:
+1. `pdk_diagnose`: faults with a repair hint and decoded freeze frames.
+2. `pdk_learned_data`: what is learned and which teach-in is missing (P1870 rods, P1871 clutches, P1872 hydraulics).
+3. `pdk_live`: rod sensors while the person shifts. Duty outside 8..92 % or a rod that jumps = sensor or wiring.
+   A learned end position is 6..12 mm on each side, neutral within 1.5 mm.
+4. `pdk_teach_in`: only after the mechanical fault is fixed and with the person's agreement.
+`pdk_backup` leaves the control unit in its programming mode: tell the person to switch the ignition off for 10 s.
+
 ## Results and the log
 - Calls that talk to the car return `log`: the requests and answers, with refusals and their reason
   (e.g. "conditions not correct", "security access denied"). `get_log` gives more.
@@ -69,7 +78,8 @@ values (`service_job_inputs`).
 - Airbag crash data reset.
 - Disabling high-voltage safety functions (hybrid / Taycan).
 - Engine calibration data (maps), emissions-relevant writes.
-- Software flashing / programming, raw memory read/write, security-access commands by hand.
+- Software flashing / programming, writing memory, security-access commands by hand. (Memory is read only by the
+  pdk_ tools, at known places of the PDK 3000.)
 - No raw "send these bytes" tool: everything goes through the functions PIWIS defines.
 
 ## Access levels (set by the owner on the phone)

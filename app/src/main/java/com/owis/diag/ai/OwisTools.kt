@@ -94,6 +94,18 @@ class OwisTools(private val vm: () -> MainViewModel?, private val access: () -> 
             props("job" to s("Its id or title from list_service_jobs")), listOf("job"), true) { a -> jobInputs(a.getString("job")) },
         Tool("run_service_job", "Run a service procedure", "Run a guided service procedure. Read its note first: the car must meet its conditions.",
             props("job" to s("Its id or title"), "inputs" to inputsArg()), listOf("job"), false, destructive = true) { a -> runJob(a) },
+        Tool("pdk_diagnose", "PDK gearbox: decoded faults", "Panamera 970 PDK 3000 (faults also on 991, 981, 718, 918): every stored gearbox fault with a repair hint and its decoded freeze frame (oil temperature, pressures, valve currents, rod positions). More detail than read_unit.",
+            props(), emptyList(), true) { pdk("diagnose", "", "Diagnosing the gearbox") },
+        Tool("pdk_learned_data", "PDK gearbox: learned data", "Panamera 970 only, needs owis.keys: what the gearbox control unit has learned (shift-rod positions, clutch touch points and drift, hydraulics), which teach-in is missing, software, market, kilometres and operating hours. Memory is only read.",
+            props(), emptyList(), true) { pdk("learned", "", "Reading learned gearbox data") },
+        Tool("pdk_live", "PDK gearbox: live sensors", "Panamera 970 only, needs owis.keys: samples of the 4 shift-rod sensors (mm, duty %), 3 pressures, supplies, EDS1-7 currents, engine and vehicle speed, gearbox oil temperature. A duty outside 8..92 % means a sensor fault.",
+            props("samples" to i("How many samples, about 5 a second (default 20)", 1, 300)), emptyList(), true) { a -> pdkLive(a.optInt("samples", 20)) },
+        Tool("pdk_teach_in", "PDK gearbox: teach-in", "Run the gearbox teach-in. Engine idling, selector in P, parking brake on, oil 60-100 C, nobody near the car, charger connected. 'all' keeps the required order (shift rods, hydraulics, clutches). If it is refused, every start condition is listed as met or not.",
+            props("part" to s("all, rods, hydraulics or clutches (default all)")), emptyList(), false, destructive = true) { a -> pdkTeach(a.optString("part", "all").lowercase().ifBlank { "all" }) },
+        Tool("pdk_valve_test", "PDK gearbox: valve test", "Move one gearbox valve. Ignition on, engine off, selector in P.",
+            props("valve" to s("EDS1 to EDS7, or MV1 to MV3")), listOf("valve"), false, destructive = true) { a -> pdkValve(a.getString("valve")) },
+        Tool("pdk_backup", "PDK gearbox: backup", "Panamera 970 with an OpenPort 2.0 only: read the control unit into files on the phone (kind 'eeprom', or 'full' with the whole flash, many minutes). Puts the control unit into its programming mode (nothing is written); afterwards the ignition must be off for 10 seconds, so tell the person. Engine off, car standing.",
+            props("kind" to s("eeprom or full (default eeprom)")), emptyList(), false, destructive = true) { a -> pdkBackup(a.optString("kind", "eeprom") == "full") },
         Tool("stop", "Stop", "Stop what is running now (live reading, a routine waiting for its end, a scan).", props(), emptyList(), true) {
             Native.nativeStop(); JSONObject().put("stopped", true) },
         Tool("get_log", "Session log", "The last lines of the session log (requests, answers, refusals with their reason).",
@@ -212,7 +224,7 @@ class OwisTools(private val vm: () -> MainViewModel?, private val access: () -> 
         val u = v.ui.value
         return o.put("app_open", true).put("vehicle_data_lines", u.packs.size).put("coding_keys", u.keyCount)
             .put("link", u.link.name).put("adapter", u.adapterName.ifBlank { u.adapter.kind.name + " (chosen, not connected)" })
-            .put("no_car_on_socket", u.noCar)
+            .put("no_car_on_socket", u.noCar).apply { if (u.noCar && u.noCarVolts >= 0) put("socket_volts", u.noCarVolts) }
             .put("vehicle", u.vehicle?.let { JSONObject().put("vin", it.vin).put("line", it.packId).put("title", it.title) } ?: JSONObject.NULL)
             .put("units", u.modules.size).put("busy", u.busy).put("phone_status", u.status)
             .put("last_scan", if (u.scanAt > 0) JSONObject().put("at", java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(u.scanAt)))
@@ -257,7 +269,7 @@ class OwisTools(private val vm: () -> MainViewModel?, private val access: () -> 
     private suspend fun readVin(): JSONObject {
         val v = model(); needCar(v)
         val r = v.engine("Reading the VIN") { val veh = Parse.vehicle(Native.nativeDetect()); if (veh != null) { v.aiVehicleLoaded(veh); v.aiAfterLoad() }; veh to Native.nativeNoBus() }
-        if (r.value.first == null) return withLog(status().put("note", if (r.value.second) "The adapter sees no car: check the plug and the ignition" else "No VIN read; choose_vehicle_line by hand"), r.lines)
+        if (r.value.first == null) return withLog(status().put("note", if (r.value.second) "No control unit answers: check the ignition and the plug (socket_volts below 8 = not plugged in); 996, 997 and Cayenne 9PA need choose_vehicle_line; if another adapter works in this car, this one is faulty" else "No VIN read; choose_vehicle_line by hand"), r.lines)
         return status()
     }
     private suspend fun fullScan(): JSONObject {
@@ -385,6 +397,40 @@ class OwisTools(private val vm: () -> MainViewModel?, private val access: () -> 
         allow(v, "Run ${j.optString("title")}", "The AI wants to run the service procedure \"${j.optString("title")}\".\n\n${j.optString("note")}")
         val r = v.engine("Running ${j.optString("title")}", 30_000) { Native.nativeJobInputs(id); Native.nativeRunJob(id, nums, texts) }
         return withLog(JSONObject().put("job", j.optString("title")).put("ok", r.value), r.lines)
+    }
+    // The PDK specialist functions go through the same path as the PDK screen, so the phone shows them too.
+    private suspend fun pdkModel(): MainViewModel {
+        val v = model(); needCar(v); needVehicle(v)
+        if (v.pdk.value.module < 0) throw ToolError("This car has no PDK that OWIS knows in detail (Panamera 970, 911 991, 981, 718, 918).")
+        return v
+    }
+    private suspend fun pdk(cmd: String, arg: String, title: String): JSONObject {
+        val v = pdkModel(); val r = v.engine(title, 30_000) { v.pdkRun(cmd, arg) }
+        if (!r.value.optBoolean("ok") && r.value.optJSONArray("steps") == null) throw ToolError(r.value.optString("error", "failed") + if (r.value.optBoolean("ignition_off")) " " + r.value.optString("note") else "")
+        return r.value
+    }
+    private suspend fun pdkLive(n: Int): JSONObject {
+        val v = pdkModel(); val seen = JSONArray()
+        val r = v.engine("Gearbox live data", 30_000) { v.pdkSamples = seen; try { v.pdkRun("live", n.coerceIn(1, 300).toString()) } finally { v.pdkSamples = null } }.value
+        if (!r.optBoolean("ok")) throw ToolError(r.optString("error", "failed"))
+        return r.put("values", seen)
+    }
+    private suspend fun pdkTeach(part: String): JSONObject {
+        if (part !in listOf("all", "rods", "hydraulics", "clutches")) throw ToolError("part must be all, rods, hydraulics or clutches")
+        val v = pdkModel()
+        allow(v, "Gearbox teach-in", "The AI wants to run the PDK teach-in (${if (part == "all") "shift rods, hydraulics, clutches" else part}).\n\nEngine idling, selector in P, parking brake on, foot off the pedals, oil 60…100 °C, charger connected, nobody in front of or behind the car.")
+        return pdk("teach", part, "Gearbox teach-in")
+    }
+    private suspend fun pdkValve(name: String): JSONObject {
+        val names = listOf("EDS1", "EDS2", "EDS3", "EDS4", "EDS5", "EDS6", "EDS7", "MV1", "MV2", "MV3"); val k = names.indexOf(name.trim().uppercase())
+        if (k < 0) throw ToolError("valve must be one of ${names.joinToString(", ")}")
+        val v = pdkModel(); allow(v, "Gearbox valve test", "The AI wants to move the gearbox valve ${names[k]}. Ignition on, engine off, selector in P, parking brake on.")
+        return pdk("valve", "$k", "Testing ${names[k]}")
+    }
+    private suspend fun pdkBackup(full: Boolean): JSONObject {
+        val v = pdkModel()
+        allow(v, "Gearbox backup", "The AI wants to read the gearbox control unit into files (${if (full) "whole flash and EEPROM, many minutes" else "EEPROM and calibration block"}). It goes into its programming mode; nothing is written. Engine off, car standing. Afterwards the ignition must be off for 10 seconds.")
+        return pdk(if (full) "backup" else "donor", "", "Gearbox backup")
     }
     private fun log(n: Int): JSONObject { val v = model(); return JSONObject().put("lines", JSONArray(v.ui.value.log.takeLast(n.coerceIn(1, 500)))) }
     private fun report(): JSONObject {
