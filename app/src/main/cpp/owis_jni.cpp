@@ -12,6 +12,7 @@
 #include "engine/trace.h"
 #include "op2_bus.h"
 #include "elm_bus.h"
+#include "pdk/eeprom_faults.h"
 #include "pdk/pdk.h"
 #include "pdk/pdk_sim.h"
 
@@ -457,7 +458,12 @@ JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativePdkInfo(JNIEnv *e, jcl
         ",\"elm\":" + (g_elm && bus() == g_elm.get() ? "true" : "false") + ",\"demo\":" + (g_sim ? "true" : "false") + "}");
 }
 JNIEXPORT void JNICALL Java_com_owis_diag_Native_nativePdkMark(JNIEnv *, jclass) { g_pdkMark++; }
-// One specialist job: diagnose | clear | learned | live <rounds, 0 = until Stop> | teach all/rods/hydraulics/clutches |
+// The fault memory of an EEPROM file (block 6 of the EEPROM editor), decoded. Tables only: any thread, no car.
+JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativePdkStoredFaults(JNIEnv *e, jclass, jbyteArray jb, jstring jsw) {
+    pdk::Bytes d((size_t)e->GetArrayLength(jb)); if (!d.empty()) e->GetByteArrayRegion(jb, 0, (jsize)d.size(), (jbyte *)d.data());
+    return toJ(e, pdk::storedFaults(d, jToStr(e, jsw)));
+}
+// One specialist job: diagnose | clear | learned | live / clutch <rounds, 0 = until Stop> | teach all/rods/hydraulics/clutches |
 // valve 0..9 | donor | backup | analyze <file>. Returns JSON {ok, error, …}; progress goes to NativeCallbacks.onPdk.
 JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativePdk(JNIEnv *e, jclass, jstring jcmd, jstring jarg, jstring jdir) {
     std::string cmd = jToStr(e, jcmd), arg = jToStr(e, jarg); int pl = 0, mi = pdkModule(pl); bool offline = cmd == "analyze";
@@ -475,7 +481,7 @@ JNIEXPORT jstring JNICALL Java_com_owis_diag_Native_nativePdk(JNIEnv *e, jclass,
     t.stopped = [] { return g_en.stop.load(); }; t.onText = [](const std::string &s) { cbLog("[PDK] " + s); };
     t.onEvent = [](const std::string &s) { JNIEnv *v = env(); jstring j = toJ(v, s); v->CallVoidMethod(g_cb, m_onPdk, j); v->DeleteLocalRef(j); };
     g_en.stop = false; g_pdkMark = 0; std::string r;
-    if (cmd == "diagnose") r = t.diagnose(); else if (cmd == "clear") r = t.clear(); else if (cmd == "learned") r = t.learned(); else if (cmd == "live") r = t.live(atoi(arg.c_str()));
+    if (cmd == "diagnose") r = t.diagnose(); else if (cmd == "clear") r = t.clear(); else if (cmd == "learned") r = t.learned(); else if (cmd == "live") r = t.live(atoi(arg.c_str())); else if (cmd == "clutch") r = t.clutches(atoi(arg.c_str()));
     else if (cmd == "teach") r = arg == "rods" ? t.teach(TEACH_LID_RODS) : arg == "hydraulics" ? t.teach(TEACH_LID_HYDR) : arg == "clutches" ? t.teach(TEACH_LID_CLUTCH) : t.teachAll();
     else if (cmd == "valve") { if (g_sim) { g_pdkSim->rpm = 0; } r = t.valve(arg.empty() ? -1 : atoi(arg.c_str())); if (g_sim) g_pdkSim->rpm = 700; }
     else if (cmd == "donor" || cmd == "backup") { if (g_sim) return err("Not in demo mode: there is no real control unit to back up."); r = t.backup(cmd == "backup"); }

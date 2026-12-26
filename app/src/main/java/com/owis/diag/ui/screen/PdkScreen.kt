@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,7 +36,7 @@ private fun signed(v: Double) = String.format(Locale.US, "%+.2f", v)
 
 /** The gearbox specialist: what PdkTool does on a PC, on the phone. One menu, one page per job. */
 @Composable
-fun PdkScreen(ui: UiState, vm: MainViewModel, onBack: () -> Unit, onConnect: () -> Unit, onShare: (List<String>) -> Unit, onOpenDump: () -> Unit) {
+fun PdkScreen(ui: UiState, vm: MainViewModel, onBack: () -> Unit, onConnect: () -> Unit, onShare: (List<String>) -> Unit, onOpenDump: () -> Unit, onEditor: (List<String>) -> Unit) {
     val pdk = vm.pdk.collectAsState().value
     var page by rememberSaveable { mutableStateOf(Page.Menu) }
     var confirm by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
@@ -58,10 +59,10 @@ fun PdkScreen(ui: UiState, vm: MainViewModel, onBack: () -> Unit, onConnect: () 
                 return@LazyColumn
             }
             when (page) {
-                Page.Menu -> menu(pdk, full, connected, onConnect, onOpenDump, { page = Page.Learned; onOpenDump() }) { vm.pdkClearMessage(); page = it }
+                Page.Menu -> menu(pdk, full, connected, onConnect, { onEditor(emptyList()) }, { page = Page.Learned; onOpenDump() }) { vm.pdkClearMessage(); page = it }
                 Page.Diagnose -> diagnose(pdk, idle, vm) { t, x, go -> confirm = Triple(t, x, go) }
                 Page.Live -> live(pdk, idle, vm)
-                Page.Learned -> learned(pdk, idle && connected, vm)
+                Page.Learned -> learned(pdk, idle && connected, vm, onEditor)
                 Page.Teach -> teach(pdk, idle, full, vm) { t, x, go -> confirm = Triple(t, x, go) }
                 Page.Valves -> valves(pdk, idle, vm) { t, x, go -> confirm = Triple(t, x, go) }
                 Page.Backup -> backup(pdk, idle, vm) { t, x, go -> confirm = Triple(t, x, go) }
@@ -78,7 +79,7 @@ fun PdkScreen(ui: UiState, vm: MainViewModel, onBack: () -> Unit, onConnect: () 
 private typealias Ask = (title: String, text: String, go: () -> Unit) -> Unit
 
 // ---- menu ----------------------------------------------------------------------------------------------------------
-private fun LazyListScope.menu(pdk: PdkState, full: Boolean, connected: Boolean, onConnect: () -> Unit, onOpenDump: () -> Unit, openDumpPage: () -> Unit, go: (Page) -> Unit) {
+private fun LazyListScope.menu(pdk: PdkState, full: Boolean, connected: Boolean, onConnect: () -> Unit, onEditor: () -> Unit, openDumpPage: () -> Unit, go: (Page) -> Unit) {
     if (!connected) item { BigButton("Connect adapter", Icons.Rounded.Usb, onConnect) }
     if (full && !pdk.key) item { ErrorBox("Without owis.keys only the faults and the teach-in work. Live data, learned data and backup need the key file.", Icons.Rounded.Key) }
     item { Panel(padding = 0.dp) {
@@ -92,7 +93,12 @@ private fun LazyListScope.menu(pdk: PdkState, full: Boolean, connected: Boolean,
         rows.forEachIndexed { i, (p, icon, text) -> if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant)
             ListRow(icon, p.title, text, { go(p) }) }
     } }
-    if (full) item { Panel(padding = 0.dp) { ListRow(Icons.Rounded.FileOpen, "Open a dump", "An EEPROM or flash file from here, PdkTool or a bench tool. No car needed.", openDumpPage) } }
+    if (full) item { SectionLabel("Without a car") }
+    if (full) item { Panel(padding = 0.dp) {
+        ListRow(Icons.AutoMirrored.Rounded.CompareArrows, "EEPROM editor", "Compare control units side by side, change learned values in a copy", onEditor)
+        HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        ListRow(Icons.Rounded.FileOpen, "Open a dump", "A quick look at one EEPROM or flash file", openDumpPage)
+    } }
     if (!full) item { Text("On this model OWIS knows the faults and the teach-in. The other functions need the memory layout of the Panamera 970's control unit.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
 }
@@ -128,7 +134,7 @@ private fun FaultCard(x: PdkFault) {
 }
 
 @Composable
-private fun ValueRow(name: String, value: String, color: Color = Color.Unspecified) {
+internal fun ValueRow(name: String, value: String, color: Color = Color.Unspecified) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text(name.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
         if (value.isNotBlank()) { Spacer(Modifier.width(12.dp)); Text(value, style = MaterialTheme.typography.titleSmall, color = color, textAlign = TextAlign.End) }
@@ -184,10 +190,11 @@ private fun RodBar(n: Int, mm: Double, duty: Double, fault: Boolean, hist: List<
 }
 
 // ---- learned data --------------------------------------------------------------------------------------------------
-private fun LazyListScope.learned(pdk: PdkState, canRead: Boolean, vm: MainViewModel) {
+private fun LazyListScope.learned(pdk: PdkState, canRead: Boolean, vm: MainViewModel, onEditor: (List<String>) -> Unit) {
     if (pdk.job == "learned" || pdk.job == "analyze") { item { Working(pdk, "Reading learned data…") }; return }
     if (canRead) item { BigButton(if (pdk.learned == null) "Read learned data" else "Read again", Icons.Rounded.Psychology, { vm.pdk("learned", "", "Reading learned data…") }) }
     val d = pdk.learned ?: run { item { Text("Reads the control unit's memory only; nothing in the gearbox changes. The engine may be off or idling.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }; return }
+    pdk.files.filter { it.endsWith("_eeprom_ram.bin") || it.endsWith("_EEprom.bin") }.takeIf { it.isNotEmpty() }?.let { f -> item { SoftButton("Compare in the EEPROM editor", Icons.AutoMirrored.Rounded.CompareArrows, { onEditor(f) }, Modifier.fillMaxWidth()) } }
     item { LearnedView(d) }
 }
 
@@ -262,7 +269,7 @@ private fun LazyListScope.backup(pdk: PdkState, idle: Boolean, vm: MainViewModel
 }
 
 @Composable
-private fun Working(pdk: PdkState, text: String) = Panel {
+internal fun Working(pdk: PdkState, text: String) = Panel {
     Text(text, style = MaterialTheme.typography.titleMedium)
     if (pdk.progressText.isNotBlank()) Text(pdk.progressText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
     val p = pdk.progress; Spacer(Modifier.height(14.dp))

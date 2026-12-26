@@ -120,14 +120,15 @@ inline std::string plainName(std::string s) {
     std::string in = s.substr(p); for (const char *w : {"_", "nibble", "getriebe", "Getriebe", "drehzahl", "geschwindigkeit", "Gang", "gang)", "..."}) if (in.find(w) != std::string::npos) return s.substr(0, p);
     return s;
 }
-// A 14-byte snapshot: the values of list k one after the other, big-endian; the list is padded with ID 3 (mileage).
-inline std::vector<Item> snapshot(int k, const uint8_t *p) {
+// A 14-byte snapshot: the values of list k one after the other, big-endian (in the EEPROM itself little-endian); the list
+// is padded with ID 3 (mileage).
+inline std::vector<Item> snapshot(int k, const uint8_t *p, bool le = false) {
     std::vector<Item> v; int pos = 0, km = 0;
     for (int j = 0; j < 14 && pos < 14; j++) {
         uint16_t id = ENV_LISTS[k][j]; int sz = envSize(id);
         if (pos + sz > 14) break;
         if (id == 3 && km++) break;                                    // the padding after the last real value
-        uint32_t raw = 0; for (int q = 0; q < sz; q++) raw = raw << 8 | p[pos + q];
+        uint32_t raw = 0; for (int q = 0; q < sz; q++) raw = raw << 8 | p[pos + (le ? sz - 1 - q : q)];
         pos += sz;
         const EnvSig *s = envSig(id); char b[64]; const std::string nm = s ? plainName(s->name) : "", un = s ? (std::string(s->unit) == "C" ? "\xC2\xB0" "C" : s->unit) : "";
         if (!s) { snprintf(b, sizeof b, "%u", raw); v.push_back({"measurement " + std::to_string(id), b, "raw"}); continue; }
@@ -152,7 +153,9 @@ inline Rods decodeRods(const uint8_t *a, const uint8_t *filt, const uint8_t *sta
     Rods s; s.ok = true;
     for (int i = 0; i < 4; i++) {
         s.duty[i] = le16(a + 2 * i) * 100.0 / 32768; s.last[i] = le16(a + 8 + 2 * i) * 100.0 / 32768;
-        int16_t p = (int16_t)le16(a + 16 + 2 * i); if ((uint16_t)(p ^ le16(a + 24 + 2 * i)) != 0xFFFF) s.ok = false;
+        // The complement is written a moment after the position, so on a running gearbox it may still belong to the sample
+        // before (seen on a car, 2026-11-23: most samples a few counts apart). Within 0.1 mm that is the same position.
+        int16_t p = (int16_t)le16(a + 16 + 2 * i); if (std::abs((int)p - (int)(int16_t)~le16(a + 24 + 2 * i)) > 26) s.ok = false;
         s.pos[i] = p / 256.0; s.filt[i] = filt ? (int16_t)le16(filt + 2 * i) / 256.0 : 0; s.stat[i] = stat ? stat[i] : 0;
     }
     return s;
@@ -264,9 +267,13 @@ public:
     std::string live(int rounds) {
         if (!ramSession()) return fail();
         Bytes a, f, s, e, h, c1, c2, can, t;
-        if (!ram(0xD000271C, 0x20, a)) return fail();
-        if (!decodeRods(a.data(), nullptr, nullptr).ok && ram(0xD000271C, 0x20, a) && !decodeRods(a.data(), nullptr, nullptr).ok) {
-            error = "The sensor block fails its check: this control unit has another memory layout, so live data would be wrong."; return fail(); }
+        if (!ident8(t)) return fail();
+        for (int k = 0; ; k++) {
+            if (!ram(0xD000271C, 0x20, a)) return fail();
+            if (decodeRods(a.data(), nullptr, nullptr).ok) break;
+            if (k == 7) { error = "The sensor block fails its check: this control unit has another memory layout, so live data would be wrong."; return fail(); }
+            wait(20);
+        }
         const uint32_t fa = filteredAddr(a);
         std::string csv = "t_ms,mark,duty1_pct,duty2_pct,duty3_pct,duty4_pct,pos1_mm,pos2_mm,pos3_mm,pos4_mm,filt1_mm,filt2_mm,filt3_mm,filt4_mm,stat1,stat2,stat3,stat4,"
             "sample1_pct,sample2_pct,sample3_pct,sample4_pct,valid,press1_bar,press2_bar,press3_bar,supply1_V,supply2_V,kl30_V,hss1_V,hss2_V,hss3_V,hss4_V,"
@@ -287,6 +294,8 @@ public:
                 for (int i = 0; i < 2; i++) sup[i] = (int16_t)le16(&h[2 + 2 * i]) / 1000.0; for (int i = 0; i < 4; i++) hss[i] = le16(&h[0x30 + 2 * i]) / 1000.0; kl = le16(&h[0x40]) / 1000.0;
             }
             if (dr) for (int i = 0; i < 7; i++) drv[i] = le16(i < 5 ? &c1[0x38 * i] : &c2[0x38 * (i - 5)]) / 10.0;
+            // On a car the measured currents read 0 although the valves were driven (2026-11-23): show the driver's value then.
+            bool noMeas = true; for (double v : eds) if (v > 0) noMeas = false; const double *shown = noMeas && dr ? drv : eds;
             if (cn) { tq = (int16_t)le16(&can[2]); rpm = le16(&can[6]) / 4; kmh = le16(&can[0x16]) * 0.01; }
             bool sf = ((r.stat[0] | r.stat[1] | r.stat[2] | r.stat[3]) & 8) != 0; if (sf) faults++;
             char m[700]; int o = snprintf(m, sizeof m, "%u,%d", now - t0, mk); auto put = [&](const char *fm, double v) { o += snprintf(m + o, sizeof m - o, fm, v); };
@@ -298,7 +307,7 @@ public:
             auto four = [](const double *v, int k, int d) { std::string z = "["; for (int i = 0; i < k; i++) z += (i ? "," : "") + num(v[i], d); return z + "]"; };
             event("{\"live\":{\"t\":" + std::to_string(now - t0) + ",\"mark\":" + std::to_string(mk) + ",\"valid\":" + (r.ok ? "true" : "false") + ",\"duty\":" + four(r.duty, 4, 1) + ",\"pos\":" + four(r.pos, 4, 2) +
                 ",\"stat\":[" + std::to_string(r.stat[0]) + "," + std::to_string(r.stat[1]) + "," + std::to_string(r.stat[2]) + "," + std::to_string(r.stat[3]) + "]" +
-                (ex ? ",\"press\":" + four(press, 3, 2) + ",\"supply\":" + four(sup, 2, 2) + ",\"kl30\":" + num(kl) + ",\"hss\":" + four(hss, 4, 2) + ",\"eds\":" + four(eds, 7, 0) : "") +
+                (ex ? ",\"press\":" + four(press, 3, 2) + ",\"supply\":" + four(sup, 2, 2) + ",\"kl30\":" + num(kl) + ",\"hss\":" + four(hss, 4, 2) + ",\"eds\":" + four(shown, 7, 0) : "") +
                 (cn ? ",\"rpm\":" + std::to_string(rpm) + ",\"kmh\":" + num(kmh, 1) + ",\"torque\":" + std::to_string(tq) : "") + (oil ? ",\"oil\":" + std::to_string(t[0] - 40) : "") + "}}");
             n++; if (now - tp > 1000) { keepAlive(); tp = now; } wait(rounds > 0 ? 100 : 40);
         }
@@ -308,6 +317,30 @@ public:
         std::string rg = "["; for (int i = 0; i < 4; i++) { rg += std::string(i ? "," : "") + "{\"rod\":" + std::to_string(i + 1) + ",\"min_mm\":" + num(mn[i]) + ",\"max_mm\":" + num(mx[i]) + ",\"min_duty\":" + num(dn[i], 1) + ",\"max_duty\":" + num(dx[i], 1) + "}";
             say("Rod " + std::to_string(i + 1) + ": " + num(mn[i]) + " .. " + num(mx[i]) + " mm, duty " + num(dn[i], 1) + " .. " + num(dx[i], 1) + " %"); }
         return "{\"ok\":true,\"samples\":" + std::to_string(n) + ",\"sensor_faults\":" + std::to_string(faults) + ",\"ranges\":" + rg + "],\"file\":" + js(path) + ",\"note\":" + js(error) + "}";
+    }
+
+    // Clutches only: few reads, so several times faster than live(). For "how fast does the pressure follow": engine
+    // idling, foot on the brake, N -> D a few times. Input shaft speeds only on SW G070, whose addresses are known.
+    std::string clutches(int rounds) {
+        Bytes id, a, c, k, s; if (!ramSession() || !ident8(id)) return fail();
+        const bool shafts = str(id, 0xD000D962, 4) == "G070"; std::string csv = "t_ms,mark,k1_bar,k2_bar,p3_bar,eds1_mA,eds2_mA,engine_rpm,n1_rpm,n2_rpm,vehicle_kmh,torque_raw\n";
+        int n = 0, miss = 0; uint32_t t0 = pt::nowMs(), tp = t0, te = 0; double pmin[2] = {1e9, 1e9}, pmax[2] = {-1e9, -1e9}, imin[2] = {1e9, 1e9}, imax[2] = {-1e9, -1e9}, atMax[2] = {0, 0};
+        while (!stopped() && (rounds <= 0 || n < rounds)) {
+            if (!ram(0xD0002760, 0x20, a, true) || !ram(0xD0001698, 0x3A, c, true) || !ram(0xD0003DC8, 0x18, k, true)) { if (++miss > 20) { error = "The control unit stopped answering."; break; } wait(50); continue; }
+            miss = 0; bool sh = shafts && ram(0xD00073A6, 0x2A, s, true); uint32_t now = pt::nowMs(); double p[3], i2[2] = {le16(&c[0]) / 10.0, le16(&c[0x38]) / 10.0};
+            for (int j = 0; j < 3; j++) p[j] = (int16_t)le16(&a[0x1A + 2 * j]) / 1000.0;
+            int rpm = le16(&k[6]) / 4, tq = (int16_t)le16(&k[2]), n1 = sh ? le16(&s[0]) : -1, n2 = sh ? le16(&s[0x28]) : -1, mk = mark ? mark->load() : 0; double kmh = le16(&k[0x16]) * 0.01;
+            for (int j = 0; j < 2; j++) { pmin[j] = std::min(pmin[j], p[j]); if (p[j] > pmax[j]) { pmax[j] = p[j]; atMax[j] = i2[j]; } imin[j] = std::min(imin[j], i2[j]); imax[j] = std::max(imax[j], i2[j]); }
+            char m[200]; snprintf(m, sizeof m, "%u,%d,%.3f,%.3f,%.3f,%.1f,%.1f,%d,%d,%d,%.2f,%d\n", now - t0, mk, p[0], p[1], p[2], i2[0], i2[1], rpm, n1, n2, kmh, tq); csv += m; n++;
+            if (n == 1 || now - te > 90) { te = now; event("{\"clutch\":{\"t\":" + std::to_string(now - t0) + ",\"mark\":" + std::to_string(mk) + ",\"bar\":[" + num(p[0]) + "," + num(p[1]) + "],\"mA\":[" + num(i2[0], 0) + "," + num(i2[1], 0) + "],\"rpm\":" + std::to_string(rpm) +
+                (sh ? ",\"shaft\":[" + std::to_string(n1) + "," + std::to_string(n2) + "]" : "") + "}}"); }
+            if (now - tp > 1000) { keepAlive(); tp = now; }
+        }
+        session(0x81); if (!n) { if (error.empty()) error = "No samples were read."; return fail(); }
+        double sec = (pt::nowMs() - t0) / 1000.0; std::string path = save("PDK_clutch_" + stamp() + ".csv", Bytes(csv.begin(), csv.end())), v = "[";
+        for (int j = 0; j < 2; j++) { v += std::string(j ? "," : "") + "{\"clutch\":" + std::to_string(j + 1) + ",\"min_bar\":" + num(pmin[j]) + ",\"max_bar\":" + num(pmax[j]) + ",\"mA_at_max\":" + num(atMax[j], 0) + ",\"min_mA\":" + num(imin[j], 0) + ",\"max_mA\":" + num(imax[j], 0) + "}";
+            say("Clutch " + std::to_string(j + 1) + ": " + num(pmin[j]) + " .. " + num(pmax[j]) + " bar (" + num(atMax[j], 0) + " mA at the highest pressure)"); }
+        return "{\"ok\":true,\"samples\":" + std::to_string(n) + ",\"per_second\":" + num(sec > 0 ? n / sec : 0, 1) + ",\"clutches\":" + v + "],\"file\":" + js(path) + ",\"note\":" + js(error) + "}";
     }
 
     // ---- teach-in --------------------------------------------------------------------------------------------------
@@ -420,6 +453,12 @@ private:
     }
     unsigned ramChunk() const { return elm ? 0x40 : 0xF0; }
     bool ram(uint32_t a, uint8_t len, Bytes &out, bool quiet = false) {
+        // One request must stay inside one memory type (1 up to 0xD18B, 2 above), else NRC 0x31 (seen on a car, 2026-12-26).
+        if (a <= 0xD000D18Bu && a + len > 0xD000D18Cu) {
+            Bytes p, q; uint8_t n = (uint8_t)(0xD000D18Cu - a);
+            if (!ram(a, n, p, quiet) || !ram(0xD000D18Cu, len - n, q, quiet)) return false;
+            p.insert(p.end(), q.begin(), q.end()); out = p; return true;
+        }
         uint32_t o = a - 0xD0000000u; Bytes r;
         if (!x({0x23, (uint8_t)(a <= 0xD000D18Bu ? 1 : 2), (uint8_t)(o >> 8), (uint8_t)o, len}, r, 1500, quiet)) return false;
         if (r.size() < 1u + len) { error = "The answer was cut short. Use an OpenPort 2.0 for this."; return false; }

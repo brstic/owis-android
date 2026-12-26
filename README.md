@@ -70,6 +70,8 @@ What it does:
 - **Live data** with value tiles.
 - **Open any control unit** — run its actuator tests, routines and **coding writes** (the unit unlocks with its own
   seed/key, needs your `owis.keys`), watch read values live.
+- **PDK gearbox specialist** and an **EEPROM editor** for the Panamera 970: compare control units, change learned values in
+  a copy ([guide](docs/PDK.md)).
 - **Reports** — printable HTML scan report with optional VIN redaction, shareable from the app.
 - **Record / replay** — record a session to a `.ptrace` file and replay it later without the car.
 - UDS & KWP2000 over ISO-TP (11/29-bit CAN) and VW TP 2.0 for the units behind the gateway, all in user space on

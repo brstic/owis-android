@@ -378,6 +378,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _pdk.update { st -> st.copy(live = s, history = (0 until 4).map { r -> ((st.history.getOrNull(r) ?: emptyList()) + (s.pos.getOrElse(r) { 0.0 }).toFloat()).takeLast(150) }) }
             return
         }
+        o.optJSONObject("clutch")?.let { pdkSamples?.put(it); return }
         if (o.has("progress")) _pdk.update { it.copy(progress = (o.optDouble("progress") / 100).toFloat(), progressText = o.optString("what")) }
         if (o.has("teach")) _pdk.update { it.copy(progressText = "${o.optString("teach")}: ${o.optString("status")}, ${o.optInt("seconds")} s" +
             o.optString("values").let { v -> if (v.isBlank()) "" else "\n$v" }) }
@@ -405,6 +406,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return o
     }
     fun pdk(cmd: String, arg: String = "", title: String) = io(title) { pdkRun(cmd, arg) }
+    /** Reads the learned data from the car and hands over the file it was saved in. */
+    fun pdkReadLearned(then: (String) -> Unit) = io("Reading learned data…") {
+        val o = pdkRun("learned"); val f = PdkParse.files(o).firstOrNull { it.endsWith("_eeprom_ram.bin") }
+        if (o.optBoolean("ok") && f != null) viewModelScope.launch { then(f) }
+    }
+    /** EEPROMs OWIS read from control units, the newest first. */
+    fun eepromFiles(): List<File> = pdkDir().listFiles { f -> f.name.endsWith("_eeprom_ram.bin") || f.name.endsWith("_EEprom.bin") }?.sortedByDescending { it.lastModified() }?.take(20) ?: emptyList()
     fun pdkMark() = Native.nativePdkMark()
     fun pdkIgnitionDone() = _pdk.update { it.copy(ignitionOff = false) }
     fun pdkClearMessage() = _pdk.update { it.copy(error = null, result = null) }

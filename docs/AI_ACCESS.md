@@ -80,7 +80,7 @@ MCP clients also get two ready prompts, **diagnose** and **health_check**.
 | `read_values` / `sample_live` | read values once / record them over time |
 | `run_function` | actuator test, routine, coding / adaptation write, any read |
 | `list_service_jobs` / `service_job_inputs` / `run_service_job` | guided service procedures |
-| `pdk_diagnose`, `pdk_learned_data`, `pdk_live` | the PDK gearbox in detail (Panamera 970) |
+| `pdk_diagnose`, `pdk_learned_data`, `pdk_live`, `pdk_clutch_pressure` | the PDK gearbox in detail (Panamera 970) |
 | `pdk_teach_in`, `pdk_valve_test`, `pdk_backup` | gearbox teach-in, valve test, read-only backup |
 | `stop`, `get_log`, `get_report`, `import_vehicle_data`, `owis_guide` | |
 

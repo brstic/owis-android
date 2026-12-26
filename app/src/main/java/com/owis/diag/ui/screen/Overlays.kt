@@ -220,12 +220,13 @@ private fun Step(n: Int, icon: ImageVector, title: String, text: String) {
 @Composable
 fun MoreSheet(ui: UiState, onDismiss: () -> Unit, onPickVehicle: () -> Unit, onImport: () -> Unit, onReplay: () -> Unit, onLog: () -> Unit,
               onShareLogs: () -> Unit, onShareReport: () -> Unit, onRedact: (Boolean) -> Unit, version: String,
-              aiOn: Boolean = false, onAi: () -> Unit = {}) {
+              aiOn: Boolean = false, onAi: () -> Unit = {}, onEeprom: () -> Unit = {}) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text("More", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 20.dp, bottom = 8.dp))
             ListRow(Icons.Rounded.DirectionsCar, "Choose the model line", ui.vehicle?.title ?: "${ui.packs.size} lines available", { onDismiss(); onPickVehicle() })
             ListRow(Icons.Rounded.FolderOpen, "Import vehicle data", "From a link, a .zip, files or a folder", { onDismiss(); onImport() })
+            ListRow(Icons.Rounded.Memory, "Gearbox EEPROM editor", "Compare and change PDK 3000 files, without a car", { onDismiss(); onEeprom() })
             ListRow(Icons.Rounded.SmartToy, "AI access", if (aiOn) "On — an AI on this Wi-Fi can use OWIS" else "Let an AI on this Wi-Fi diagnose the car through OWIS",
                 { onDismiss(); onAi() })
             ListRow(Icons.Rounded.History, "Play a recording", "Replay a saved session (.ptrace) without the car", { onDismiss(); onReplay() })

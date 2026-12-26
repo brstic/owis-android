@@ -20,6 +20,7 @@ public:
     std::vector<uint8_t> mem = std::vector<uint8_t>(0xE000, 0), flash, dflash;   // RAM from 0xD0000000; optional images
     std::vector<uint8_t> dtcs = {0x17, 0x31, 0x20, 0x18, 0x72, 0x60};             // P1731 stored, P1872 present
     int rpm = 700, oil = 72, teachPolls = 4, keysSent = 0; double kmh = 0; bool leverP = true, hydValid = false, rejectKey = false, animate = false, inFlasher = false;
+    int lag = 2;                                                               // the complement belongs to the sample before, as on the car
     std::vector<std::vector<uint8_t>> log;
 
     SimTcu() { learned(true); live(0); }
@@ -40,13 +41,14 @@ public:
     // Sensor block for a rod position (mm) per rod; 50 % duty = 0 mm, 3.4 % per mm.
     void rods(const double *mm) {
         for (int i = 0; i < 4; i++) { int d = (int)std::lround((50 + mm[i] * 3.4) / 100 * 32768), p = (int)std::lround(mm[i] * 256);
-            w16(mem, 0x271C + 2 * i, d); w16(mem, 0x2724 + 2 * i, d); w16(mem, 0x272C + 2 * i, p); w16(mem, 0x2734 + 2 * i, ~p); w16(mem, 0x980C + 2 * i, p); w16(mem, 0x9758 + 2 * i, 0x5A00 + i); mem[0x3212 + i] = d < 2621 || d > 30147 ? 8 : 0; }
+            w16(mem, 0x271C + 2 * i, d); w16(mem, 0x2724 + 2 * i, d); w16(mem, 0x272C + 2 * i, p); w16(mem, 0x2734 + 2 * i, ~(p + lag)); w16(mem, 0x980C + 2 * i, p); w16(mem, 0x9758 + 2 * i, 0x5A00 + i); mem[0x3212 + i] = d < 2621 || d > 30147 ? 8 : 0; }
     }
     void live(double t) {
         double mm[4]; for (int i = 0; i < 4; i++) { double s = std::sin(t / 2.2 + i * 1.6); mm[i] = animate ? (s > 0.6 ? 9.1 : s < -0.6 ? -9.0 : 0.05) + 0.03 * std::sin(9 * t + i) : 0.05 * i; }
         rods(mm);
-        for (int i = 0; i < 7; i++) w16(mem, 0x2760 + 2 * i, 3000 + 700 * i + (int)(200 * std::sin(t + i))); for (int i = 0; i < 3; i++) w16(mem, 0x277A + 2 * i, 4200 + 900 * i + (int)(300 * std::sin(t * 1.3 + i)));
-        w16(mem, 0x2792, 5010); w16(mem, 0x2794, 8480); for (int i = 0; i < 4; i++) w16(mem, 0x27C0 + 2 * i, 13500 - 40 * i); w16(mem, 0x27D0, 13800); for (int i = 0; i < 7; i++) w16(mem, 0x1698 + 0x38 * i, 3000 + 700 * i);
+        for (int i = 0; i < 7; i++) w16(mem, 0x2760 + 2 * i, 0);   // measured currents read 0 on the car
+        for (int i = 0; i < 3; i++) w16(mem, 0x277A + 2 * i, 4200 + 900 * i + (int)(300 * std::sin(t * 1.3 + i)));
+        w16(mem, 0x2792, 5010); w16(mem, 0x2794, 8480); for (int i = 0; i < 4; i++) w16(mem, 0x27C0 + 2 * i, 13500 - 40 * i); w16(mem, 0x27D0, 13800); for (int i = 0; i < 7; i++) w16(mem, 0x1698 + 0x38 * i, 3000 + 700 * i + (int)(200 * std::sin(t + i)));
         w16(mem, 0x3DCA, 120); w16(mem, 0x3DCE, rpm * 4); w16(mem, 0x3DDE, (int)(kmh * 100)); mem[0x290E] = (uint8_t)(oil + 40);
     }
     bool open() override { return true; }
@@ -96,7 +98,7 @@ private:
                 if (a >= 0xE00000) { src = &dflash; a = (a & 0x10000 ? 0x4000 : 0) + (a & 0xFFFF); }
                 if (a + p[4] > src->size() || !p[4]) return nrc(s, 0x31); std::vector<uint8_t> r = {0x63}; r.insert(r.end(), src->begin() + a, src->begin() + a + p[4]); return r; }
             if (sess != 0x86) return nrc(s, 0x11); if (!unlocked) return nrc(s, 0x33); if (n != 5 || !p[4]) return nrc(s, 0x12);
-            { uint32_t o = p[2] << 8 | p[3]; if (o + p[4] > mem.size() || (p[1] == 1) != (o <= 0xD18B) || p[1] < 1 || p[1] > 2) return nrc(s, 0x31); std::vector<uint8_t> r = {0x63}; r.insert(r.end(), mem.begin() + o, mem.begin() + o + p[4]); return r; }
+            { uint32_t o = p[2] << 8 | p[3]; if (o + p[4] > mem.size() || (p[1] == 1) != (o <= 0xD18B) || (o <= 0xD18B && o + p[4] > 0xD18C) || p[1] < 1 || p[1] > 2) return nrc(s, 0x31); std::vector<uint8_t> r = {0x63}; r.insert(r.end(), mem.begin() + o, mem.begin() + o + p[4]); return r; }
         case 0x35: if (!inFlasher || flash.size() < 0x1FE00) return nrc(s, 0x33); if (p != std::vector<uint8_t>{0x35, 0x01, 0xC0, 0, 0, 0, 0x3E, 0}) return nrc(s, 0x31); up = 0x1C000; return {0x75, 0xFF};
         case 0x36: { if (!up || n != 1) return nrc(s, 0x24); uint32_t m = std::min<uint32_t>(254, 0x1FE00 - up); if (!m) return nrc(s, 0x53); std::vector<uint8_t> r = {0x76}; r.insert(r.end(), flash.begin() + up, flash.begin() + up + m); up += m; return r; }
         case 0x37: up = 0; return {0x77};

@@ -3,6 +3,7 @@
 // With PDK_DUMPS=<folder> it also decodes your own dumps (*EEprom*, *IntFl*) and prints what it finds.
 #include "engine/json.h"
 #include "engine/sim.h"
+#include "pdk/eeprom_faults.h"
 #include "pdk/pdk.h"
 #include "pdk/pdk_sim.h"
 #include <cstdlib>
@@ -36,6 +37,19 @@ static void diagnosis() {
     int km = 0; uint8_t pad[14] = {0x30, 0x39}; for (auto &it : pdk::snapshot(0, pad)) if (it.name == "mileage at fault") km++; CHECK(km == 1);
     CHECK(pdk::faultOf(0x1731, 0).known && !pdk::faultOf(0x1731, 0).hint.empty() && !pdk::faultOf(0x3FFF, 0).known);
 }
+// the fault memory of an EEPROM file: events instead of codes, little-endian freeze frames
+static void storedFaults() {
+    pdk::Bytes b(0x608, 0); auto slot = [&](int i, int ev, int ty, int no) { uint8_t *p = b.data() + 0x12 + 40 * i; p[0] = (uint8_t)ev; p[2] = (uint8_t)ty; p[9] = (uint8_t)no; return p + 12; };
+    uint8_t *f = slot(0, 1, 7, 3); f[0] = 0x39; f[1] = 0x30; f = slot(2, 62, 15, 9); f[14] = 0x01; slot(3, 200, 1, 5);         // event 1 type 7 = P0962
+    std::string j = pdk::storedFaults(b, "G070"), k = pdk::storedFaults(b, "G088"), u = pdk::storedFaults(b, "X123"); CHECK(balanced(j) && balanced(k) && balanced(u));
+    CHECK(has(j, "\"known\":true") && has(j, "\"code\":\"P0962\"") && has(j, "\"name\":\"mileage at fault\",\"value\":\"123450\",\"unit\":\"km\""));
+    CHECK(j.find("\"no\":9") < j.find("\"no\":5") && j.find("\"no\":5") < j.find("\"no\":3"));                                    // the newest first
+    CHECK(has(j, "\"code\":\"U0129\"") != has(k, "\"code\":\"U0129\"") && has(k, "\"code\":\"U0418\""));                             // the one event the software versions name differently
+    CHECK(has(j, "\"event\":200,\"type\":1,\"code\":\"\"")); CHECK(has(u, "\"known\":false") && !has(u, "\"code\":\"P"));
+    CHECK(pdk::storedFaults({}, "G070") == "{\"known\":true,\"faults\":[]}" && pdk::storedFaults(pdk::Bytes(50, 1), "G070") == "{\"known\":true,\"faults\":[]}");
+    b.assign(0x608, 0xFF); CHECK(balanced(pdk::storedFaults(b, "G070"))); for (int e = 1; e <= 162; e++) for (int t = 0; t < 16; t++) { b.assign(0x3A, 0xAA); b[0x12] = (uint8_t)e; b[0x13] = 0; b[0x14] = (uint8_t)t; b[0x15] = 0; CHECK(balanced(pdk::storedFaults(b, "G088"))); }
+    for (const DtcEvent &e : DTC_EVENTS) CHECK(pdk::faultOf(e.code, 0).known);                                              // every code the table can give has a text
+}
 static void learnedData() {
     Rig r; std::string j = r.t.learned(); CHECK(balanced(j));
     CHECK(has(j, "\"rods_taught\":true") && has(j, "\"sw\":\"G088\"") && has(j, "\"market\":\"RW01\"") && has(j, "\"programmed\":\"12.03.2011\"") && has(j, "[0.05,9.12,2.05,-9.31,-2.11]"));
@@ -54,7 +68,14 @@ static void liveData() {
     std::string e = r.ev.back();
     CHECK(has(e, "\"mark\":2") && has(e, "\"valid\":true") && has(e, "\"rpm\":700") && has(e, "\"oil\":72") && has(e, "\"kl30\":13.80") && has(e, "\"supply\":[5.01,8.48]"));
     CHECK(has(e, "\"stat\":[0,0,0,0]")); const double far[4] = {0, -14, 0, 0}; r.tcu.rods(far); j = r.t.live(2); CHECK(has(j, "\"sensor_faults\":2"));
-    r.tcu.mem[0x2734] ^= 1; CHECK(has(r.t.live(2), "another memory layout"));                                            // complement broken: no wrong values shown
+    CHECK(has(e, "\"eds\":[300,"));                                                                                     // measured currents 0 -> the driver's
+    r.tcu.lag = 600; r.tcu.rods(mm); CHECK(has(r.t.live(2), "another memory layout"));                                            // complement broken: no wrong values shown
+}
+static void clutchTest() {
+    Rig r; std::string j = r.t.clutches(6); CHECK(balanced(j) && has(j, "\"samples\":6") && has(j, "\"clutch\":2,\"min_bar\":5.") && !r.ev.empty() && has(r.ev[0], "\"mA\":[300,") && !has(r.ev[0], "shaft"));   // G088: shaft addresses unknown
+    for (size_t i = 0; i < 4; i++) r.tcu.mem[0xD962 + i] = "G070"[i]; r.tcu.mem[0x73A6] = 0x58; r.tcu.mem[0x73A7] = 2; r.tcu.mem[0x73CE] = 0x2C; r.tcu.mem[0x73CF] = 1; r.ev.clear(); r.t.clutches(1); CHECK(has(r.ev[0], "\"shaft\":[600,300]"));
+    Rig x(1); CHECK(has(x.t.clutches(2), "Only for the Panamera 970") && x.tcu.log.empty());
+    int reads = 0; for (auto &m : r.tcu.log) if (m[0] == 0x23) reads++; CHECK(reads <= 2 + 6 * 3 + 4); CHECK(!r.sent(0x31) && !r.sent(0x34));
 }
 static void teachIn() {
     Rig r; std::string j = r.t.teachAll(); CHECK(balanced(j) && has(j, "{\"ok\":true"));
@@ -86,7 +107,7 @@ static void dumps(const char *folder) {
 }
 int main() {
     sk::Key k; k.fam = sk::FAM_KMUL; k.nb = 2; k.K = sim::DEMO_K2; k.A = sim::DEMO_A2; k.B = sim::DEMO_B2; sk::keys()["ASAM_seedkey_PDK"] = k;   // a made-up key
-    diagnosis(); learnedData(); liveData(); teachIn(); valves(); backups();
+    diagnosis(); storedFaults(); learnedData(); liveData(); clutchTest(); teachIn(); valves(); backups();
     if (const char *d = getenv("PDK_DUMPS")) dumps(d);
     if (fails) { printf("%d FAILURE(S)\n", fails); return 1; }
     printf("ALL PDK TESTS PASSED\n"); return 0;

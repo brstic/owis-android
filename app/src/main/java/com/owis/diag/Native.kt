@@ -46,6 +46,8 @@ object Native {
     external fun nativePdkInfo(): String
     /** One specialist job (see owis_jni.cpp); JSON result, progress through NativeCallbacks.onPdk. */
     external fun nativePdk(cmd: String, arg: String, dir: String): String
+    /** The fault memory inside an EEPROM file (its block 6) for this software: {known, faults}. Any thread, no car needed. */
+    external fun nativePdkStoredFaults(block6: ByteArray, sw: String): String
     /** MARK while the live recording runs (any thread). */
     external fun nativePdkMark()
     external fun nativeVin(): String

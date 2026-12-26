@@ -24,6 +24,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
@@ -49,12 +50,14 @@ sealed interface Route {
     data class Unit(val index: Int, val tab: UnitTab?) : Route
     data object Service : Route
     data object Pdk : Route
+    data object Eeprom : Route
     data object Log : Route
     data object Vehicles : Route
 }
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
+    private val ee: com.owis.diag.eeprom.EepromViewModel by viewModels()
 
     private var pendingUsbKind = AdapterKind.OpenPort
     private val usbReceiver = object : BroadcastReceiver() {
@@ -230,6 +233,11 @@ class MainActivity : ComponentActivity() {
             val openImport = { showImport = true }
             val replayer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) replaySession(uri) }
             val dumpPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) openPdkDump(uri) }
+            val eepromPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) ee.addUris(uris) }
+            var saving by rememberSaveable { mutableStateOf(0L) }          // the file being saved while the system asks where
+            val eepromSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null && saving != 0L) ee.saveTo(saving, uri); saving = 0L }
+            val eeMessage by ee.message.collectAsStateWithLifecycle()
+            LaunchedEffect(eeMessage) { eeMessage?.let { toast(it); ee.say(null) } }
             val push: (Route) -> Unit = { stack.add(it) }
             val pop: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
             BackHandler(enabled = stack.size > 1) { pop() }
@@ -252,7 +260,10 @@ class MainActivity : ComponentActivity() {
                                 onPdk = if (r.index == pdkState.module) ({ push(Route.Pdk) }) else null)
                             Route.Service -> ServiceScreen(ui, vm, onBack = pop, onConnect = { showConnect = true })
                             Route.Pdk -> com.owis.diag.ui.screen.PdkScreen(ui, vm, onBack = pop, onConnect = { showConnect = true }, onShare = { shareFiles(it.map(::File).filter { f -> f.exists() }, "Share PDK files") },
-                                onOpenDump = { dumpPicker.launch(arrayOf("*/*")) })
+                                onOpenDump = { dumpPicker.launch(arrayOf("*/*")) }, onEditor = { files -> if (files.isNotEmpty()) ee.addPaths(files); push(Route.Eeprom) })
+                            Route.Eeprom -> EepromScreen(ee, EepromHost(pdkState, canRead = (ui.link == Link.Adapter || ui.link == Link.Demo) && pdkState.platform == 0 && !ui.busy, onBack = pop,
+                                onPickFiles = { eepromPicker.launch(arrayOf("*/*")) }, onReadCar = { vm.pdkReadLearned { ee.addPaths(listOf(it)) } }, ownFiles = vm::eepromFiles,
+                                onSave = { id, name -> saving = id; eepromSaver.launch(name) }, onShare = { shareFiles(listOf(it), "Share ${it.name}") }))
                             Route.Log -> LogScreen(ui, onBack = pop, onShareLogs = ::shareLogs)
                             Route.Vehicles -> VehiclePickerScreen(ui, onBack = pop, onPick = { vm.pickVehicle(it); pop() }, onImport = openImport)
                         }
@@ -265,7 +276,7 @@ class MainActivity : ComponentActivity() {
                     if (showMore) MoreSheet(ui, onDismiss = { showMore = false }, onPickVehicle = { push(Route.Vehicles) },
                         onImport = openImport, onReplay = { replayer.launch(arrayOf("*/*")) }, onLog = { push(Route.Log) },
                         onShareLogs = ::shareLogs, onShareReport = { shareReport(ui.reportHtml) }, onRedact = vm::setRedactVin, version = version,
-                        aiOn = aiState.on, onAi = { showAi = true })
+                        aiOn = aiState.on, onAi = { showAi = true }, onEeprom = { if (stack.last() != Route.Eeprom) push(Route.Eeprom) })
                     if (showAi) com.owis.diag.ui.screen.AiAccessSheet(aiState, onDismiss = { showAi = false },
                         onOn = { on -> if (on && Build.VERSION.SDK_INT >= 33) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                             com.owis.diag.ai.AiHub.setOn(on) },
@@ -356,8 +367,18 @@ class MainActivity : ComponentActivity() {
                 else @Suppress("DEPRECATION") intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)) ?: emptyList()
             else -> emptyList()
         }
-        if (uris.isNotEmpty()) importUris(uris)
+        if (uris.isNotEmpty()) openIncoming(uris)
         else if (intent.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { DataImport.looksLikeUrl(it) }?.let(::importLink)
+    }
+    /** Gearbox EEPROM files go to the EEPROM editor, everything else is vehicle data. */
+    private fun openIncoming(uris: List<Uri>) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val (eeprom, data) = uris.partition(ee::recognises)
+            runOnUiThread {
+                if (data.isNotEmpty()) importUris(data)
+                if (eeprom.isNotEmpty()) { ee.addUris(eeprom); if (vm.stack.last() != Route.Eeprom) vm.stack.add(Route.Eeprom) }
+            }
+        }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleIncoming(intent) }
     private fun replaySession(uri: Uri) {

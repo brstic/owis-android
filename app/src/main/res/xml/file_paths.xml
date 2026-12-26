@@ -2,4 +2,5 @@
 <paths>
     <external-files-path name="reports" path="reports/" />
     <external-files-path name="pdk" path="pdk/" />
+    <cache-path name="eeprom" path="eeprom/" />
 </paths>

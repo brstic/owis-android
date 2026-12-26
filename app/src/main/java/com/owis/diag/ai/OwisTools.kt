@@ -99,7 +99,9 @@ class OwisTools(private val vm: () -> MainViewModel?, private val access: () -> 
         Tool("pdk_learned_data", "PDK gearbox: learned data", "Panamera 970 only, needs owis.keys: what the gearbox control unit has learned (shift-rod positions, clutch touch points and drift, hydraulics), which teach-in is missing, software, market, kilometres and operating hours. Memory is only read.",
             props(), emptyList(), true) { pdk("learned", "", "Reading learned gearbox data") },
         Tool("pdk_live", "PDK gearbox: live sensors", "Panamera 970 only, needs owis.keys: samples of the 4 shift-rod sensors (mm, duty %), 3 pressures, supplies, EDS1-7 currents, engine and vehicle speed, gearbox oil temperature. A duty outside 8..92 % means a sensor fault.",
-            props("samples" to i("How many samples, about 5 a second (default 20)", 1, 300)), emptyList(), true) { a -> pdkLive(a.optInt("samples", 20)) },
+            props("samples" to i("How many samples, about 5 a second (default 20)", 1, 300)), emptyList(), true) { a -> pdkLive("live", a.optInt("samples", 20)) },
+        Tool("pdk_clutch_pressure", "PDK gearbox: clutch pressure", "Panamera 970 only, needs owis.keys: only the pressures of clutch K1 and K2 with the current of their valves (EDS1, EDS2) and engine speed, several times faster than pdk_live. Only reads. Use it before a teach-in, to see whether the pressure follows the current: engine idling, foot on the brake, the user moves the selector N, D, N, R. Compare with 'min_bar', 'max_bar' and 'mA_at_max' of the result.",
+            props("samples" to i("How many samples (default 100)", 1, 600)), emptyList(), true) { a -> pdkLive("clutch", a.optInt("samples", 100)) },
         Tool("pdk_teach_in", "PDK gearbox: teach-in", "Run the gearbox teach-in. Engine idling, selector in P, parking brake on, oil 60-100 C, nobody near the car, charger connected. 'all' keeps the required order (shift rods, hydraulics, clutches). If it is refused, every start condition is listed as met or not.",
             props("part" to s("all, rods, hydraulics or clutches (default all)")), emptyList(), false, destructive = true) { a -> pdkTeach(a.optString("part", "all").lowercase().ifBlank { "all" }) },
         Tool("pdk_valve_test", "PDK gearbox: valve test", "Move one gearbox valve. Ignition on, engine off, selector in P.",
@@ -409,9 +411,9 @@ class OwisTools(private val vm: () -> MainViewModel?, private val access: () -> 
         if (!r.value.optBoolean("ok") && r.value.optJSONArray("steps") == null) throw ToolError(r.value.optString("error", "failed") + if (r.value.optBoolean("ignition_off")) " " + r.value.optString("note") else "")
         return r.value
     }
-    private suspend fun pdkLive(n: Int): JSONObject {
+    private suspend fun pdkLive(cmd: String, n: Int): JSONObject {
         val v = pdkModel(); val seen = JSONArray()
-        val r = v.engine("Gearbox live data", 30_000) { v.pdkSamples = seen; try { v.pdkRun("live", n.coerceIn(1, 300).toString()) } finally { v.pdkSamples = null } }.value
+        val r = v.engine("Gearbox live data", 30_000) { v.pdkSamples = seen; try { v.pdkRun(cmd, n.coerceIn(1, 600).toString()) } finally { v.pdkSamples = null } }.value
         if (!r.optBoolean("ok")) throw ToolError(r.optString("error", "failed"))
         return r.put("values", seen)
     }
